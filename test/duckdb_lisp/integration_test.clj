@@ -1,0 +1,105 @@
+(ns duckdb-lisp.integration-test
+  "Runs the same query text through the host compiler and the native `clojure` dialect and compares results."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [duckdb-lisp.core :as c]
+            [duckdb-lisp.db :as db]
+            [next.jdbc :as jdbc]
+            [next.jdbc.result-set :as rs]))
+
+(def ^:dynamic *conn* nil)
+
+(def native? (.exists (io/file db/extension-path)))
+
+(defn- run-sql-file [conn path]
+  (doseq [stmt (str/split (slurp path) #";\s*\n")
+          :when (not (str/blank? stmt))]
+    (jdbc/execute! conn [stmt])))
+
+(use-fixtures :each
+  (fn [t]
+    (with-open [conn (db/connect {:native? native?})]
+      (run-sql-file conn "examples/fixtures.sql")
+      (binding [*conn* conn] (t)))))
+
+(def queries
+  ["(from orders)"
+   "(-> (from orders) (where (> amount 100)) (select id [double-amount (* amount 2)]) (order-by id))"
+   "(-> (from orders :as o) (join (from customers :as c) (= o.customer-id c.id))
+        (where (and (= o.status \"active\") (not= c.region \"us\")))
+        (aggregate [c.name] [total (sum o.amount) n (count)]) (order-by name))"
+   "(-> (from orders) (aggregate [status] [n (count) biggest (max amount)]) (where (> n 1)))"
+   "(-> (from orders) (select status) (distinct) (order-by status))"
+   "(-> (from orders) (order-by (desc amount)) (limit 2 1))"
+   "(-> (from orders :as o) (left-join (from customers :as c) (and (= o.customer-id c.id) (= c.region \"eu\")))
+        (select o.id [customer c.name]) (order-by id))"
+   "(let [eu (-> (from customers) (where (= region \"eu\")))
+          eu-orders (-> (from orders :as o) (join (from eu :as e) (= o.customer-id e.id)))]
+      (-> (from eu-orders) (aggregate [name] [total (sum amount)])))"
+   "(-> (from orders) (where (in status [\"active\" \"pending\"]))
+        (select id [size (cond (> amount 1000) \"big\" (> amount 100) \"mid\" :else \"small\")]) (order-by id))"
+   "(-> (from (range 5)) (where (some? range)) (select [sq (* range range) label (str \"n\" range)]))"])
+
+(defn- host [q] (db/execute! *conn* (c/sql (c/read-query (read-string q)))))
+(defn- host-naive [q] (db/execute! *conn* (c/sql-naive (c/read-query (read-string q)))))
+(defn- native [q] (db/execute-native! *conn* q))
+(defn- rows [rs] (sort-by pr-str rs))
+
+(deftest host-emitters-agree
+  (doseq [q queries]
+    (testing q
+      (is (= (rows (host q)) (rows (db/execute! *conn* (c/sql (c/read-query (read-string q)) {:normalize? false})))))
+      (when-not (str/includes? q "join")
+        (is (= (rows (host q)) (rows (host-naive q))))))))
+
+(deftest native-dialect-agrees-with-host
+  (when native?
+    (doseq [q queries]
+      (testing q
+        (is (= (rows (host q)) (rows (native q))))))))
+
+(deftest named-columns-keep-source-order
+  (let [q "(-> (from (range 1)) (select [a 1 b 2 c 3 d 4 e 5 f 6 g 7 h 8 i 9 j 10]))"
+        expected [:a :b :c :d :e :f :g :h :i :j]]
+    (is (= expected (first (jdbc/execute! *conn* [(c/sql (c/read-query (read-string q)))]
+                                          {:builder-fn rs/as-unqualified-arrays}))))
+    (when native?
+      (jdbc/execute! *conn* ["SET current_dialect = 'clojure'"])
+      (try
+        (is (= expected (first (jdbc/execute! *conn* [q] {:builder-fn rs/as-unqualified-arrays}))))
+        (finally (jdbc/execute! *conn* ["RESET current_dialect"]))))))
+
+(deftest normalization-preserves-plans
+  (testing "DuckDB plans the naive and the normalized SQL identically"
+    (let [form '(-> (from orders :as o)
+                    (join (from customers :as c) (= o.customer-id c.id))
+                    (where (and (= status "active") (= region "eu")))
+                    (aggregate [name] [total-sales (sum amount) n (count)])
+                    (where (> total-sales 100))
+                    (order-by (desc total-sales))
+                    (limit 5))
+          node (c/read-query form)]
+      (is (= (db/explain *conn* (c/sql-naive node)) (db/explain *conn* (c/sql node)))))))
+
+(defn- module-statements
+  "Splits module source into top-level forms, each kept as raw text."
+  [source]
+  (->> (str/split source #";\s*(\n|$)")
+       (map #(str/join "\n" (remove (fn [l] (str/starts-with? (str/trim l) ";;")) (str/split-lines %))))
+       (remove str/blank?)))
+
+(deftest modules-load-on-both-sides
+  (let [query "(-> (from active-orders) (big-spenders 900) (select id [gross (with-vat amount)]) (order-by id))"]
+    (db/load-module! *conn* "examples/sales.cljq")
+    (let [host-rows (host query)
+          region-rows (db/execute! *conn* "SELECT * FROM orders_by_region(100)")]
+      (is (= [13 15] (map :id host-rows)))
+      (is (= ["apac" "us" "eu"] (map :region region-rows)))
+      (when native?
+        (jdbc/execute! *conn* ["DROP VIEW active_orders"])
+        (jdbc/execute! *conn* ["DROP MACRO TABLE big_spenders"])
+        (doseq [stmt (module-statements (slurp "examples/sales.cljq"))]
+          (db/execute-native! *conn* stmt))
+        (is (= host-rows (native query)))
+        (is (= region-rows (native "(from (orders-by-region 100))")))))))

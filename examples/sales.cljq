@@ -1,0 +1,18 @@
+;; Reusable parts, stored in the DuckDB catalog
+(def active-orders
+  (-> (from orders) (where (= status "active"))));
+
+;; A stage: takes a relation as its first argument
+(defn big-spenders [rel min-amount]
+  (-> (from rel) (where (>= amount min-amount))));
+
+;; A parametrised query
+(defn orders-by-region [min-amount]
+  (-> (from active-orders :as o)
+      (join (from customers :as c) (= o.customer-id c.id))
+      (big-spenders min-amount)
+      (aggregate [region] [total-sales (sum amount) order-count (count)])
+      (order-by (desc total-sales))));
+
+;; A scalar function
+(defn with-vat [x] (* x 1.24));

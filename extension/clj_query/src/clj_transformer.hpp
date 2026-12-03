@@ -1,0 +1,66 @@
+#pragma once
+
+#include "duckdb/common/common.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include "duckdb/parser/peg/transformer/parse_result.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/sql_statement.hpp"
+
+#include <functional>
+
+namespace duckdb {
+
+//! A relation under construction; `alias` is the name its columns can still be qualified with.
+struct CljRel {
+	unique_ptr<SelectNode> node;
+	string alias;
+};
+
+class CljTransformer;
+
+using clj_stage_apply_t = std::function<void(CljTransformer &, ParseResult &, CljRel &)>;
+
+//! A pipeline stage contributed to the grammar as one alternative of `CljStage`.
+struct CljStageModule {
+	string rule_name;
+	vector<string> rules;
+	clj_stage_apply_t apply;
+};
+
+vector<CljStageModule> &CljStageModules();
+void RegisterCljStage(CljStageModule module);
+void RegisterCoreStages();
+
+//! Turns a matched `CljStatement` parse tree into DuckDB statements, expressions and query nodes.
+class CljTransformer {
+public:
+	unique_ptr<SQLStatement> TransformStatement(ParseResult &parse_result);
+
+	CljRel TransformRelation(ParseResult &parse_result);
+	unique_ptr<ParsedExpression> TransformExpression(ParseResult &parse_result);
+	unique_ptr<TableRef> TransformSource(ParseResult &parse_result);
+
+	//! Expressions of a `[...]` vector form.
+	vector<unique_ptr<ParsedExpression>> TransformVector(ParseResult &parse_result);
+	//! Expressions of a `[name expr ...]` binding vector, each carrying its name as alias.
+	vector<unique_ptr<ParsedExpression>> TransformBindings(ParseResult &parse_result);
+
+	//! Moves the relation into a subquery so the next stage starts from a plain `SELECT *`.
+	static void Wrap(CljRel &rel);
+	static bool IsStarOnly(const SelectNode &node);
+	//! True for `SELECT * FROM ... [WHERE ...]` with no grouping or modifiers.
+	static bool IsPlain(const SelectNode &node);
+
+	static ParseResult &Unwrap(ParseResult &parse_result);
+	static vector<reference<ParseResult>> Args(ParseResult &parse_result);
+	static string AtomText(ParseResult &parse_result);
+	static string SqlName(const string &symbol);
+
+private:
+	unique_ptr<ParsedExpression> TransformAtom(const string &text);
+	unique_ptr<ParsedExpression> TransformCall(ParseResult &parse_result);
+
+	unordered_set<string> table_params;
+};
+
+} // namespace duckdb
