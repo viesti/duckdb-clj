@@ -2,6 +2,10 @@ name: Build extension
 
 on:
   push:
+    # the published site is built from pages/, so Markdown and docs/ changes leave it and the builds unchanged
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   workflow_dispatch:
 
 # A newer push to the same branch makes the older run's builds pointless
