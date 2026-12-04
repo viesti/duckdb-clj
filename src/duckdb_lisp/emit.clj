@@ -63,6 +63,8 @@
     :ilike (infix "ILIKE" args)
     (:if :cond) (case-expr op args)
     :list (str "[" (str/join ", " (map expr args)) "]")
+    :lambda (let [[names body] args]
+              (str "(lambda " (str/join ", " (map ident names)) ": " (expr body) ")"))
     :struct (str "{" (str/join ", " (for [[k v] (partition 2 args)] (str (expr k) ": " (expr v)))) "}")
     :get (str "(" (expr (first args)) ")[" (expr (second args)) "]")
     :count (if (empty? args) "count(*)" (str "count(" (expr (first args)) ")"))

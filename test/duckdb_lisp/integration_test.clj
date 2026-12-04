@@ -57,7 +57,7 @@
    "(-> (from [[1 {:name \"Ada\" :tags [\"admin\" \"ops\"] :address {:city \"Oulu\"}}]] :as u [id profile])
         (select id [name (:name profile) city (get-in profile [:address :city])
                     first-tag (get-in profile [:tags 0]) city2 (-> profile :address :city)]))"
-   "(-> (from [[1 (map [\"plan\"] [\"pro\"])] [2 (map [\"seats\"] [\"3\"])]] :as u [id settings])
+   "(-> (from [[1 (zipmap [\"plan\"] [\"pro\"])] [2 (zipmap [\"seats\"] [\"3\"])]] :as u [id settings])
         (select id [plan (get settings \"plan\" \"free\")]))"
    "(-> (from [[1 (json-object \"plan\" \"pro\" \"seats\" 5 \"owner\" (json-object \"email\" \"a@x.io\"))]] :as t [id doc])
         (select id [acct (from-json doc {:plan :string :seats :int :owner {:email :string}})
@@ -65,7 +65,15 @@
         (select [plan (:plan acct) seats (+ (:seats acct) 1) owner (-> acct :owner :email)]))"
    "(-> (from (range 3))
         (select [n (len [range (+ range 1) 7]) k (:a-b {:a-b range \"c d\" [1 2]}) second (get [10 20 30] 1)
-                 th (-> range (* 2) (+ 1)) tl (->> 2 (- 10))]))"])
+                 th (-> range (* 2) (+ 1)) tl (->> 2 (- 10))]))"
+   "(-> (from [[1 [{:name \"Ada\" :role \"admin\"} {:name \"Bob\" :role \"dev\"} {:name \"Cy\" :role \"admin\"}] [3 4 5]]]
+           :as t [id members amounts])
+        (select id [admins (len (filter #(= (:role %) \"admin\") members))
+                    names (array-to-string (->> members (map :name) (map upper)) \",\")
+                    devs (array-to-string (->> members (remove #(= (:role %) \"admin\")) (map :name)) \",\")
+                    total (reduce + amounts) total10 (reduce + 10 amounts)
+                    squares (reduce (fn [acc x] (+ acc (* x x))) 0 amounts)
+                    odd (len (filter #(= 1 (mod % 2)) amounts))]))"])
 
 (defn- host [q] (db/execute! *conn* (c/sql (c/read-query (read-string q)))))
 (defn- host-naive [q] (db/execute! *conn* (c/sql-naive (c/read-query (read-string q)))))

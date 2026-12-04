@@ -57,6 +57,32 @@
         :else (throw (ex-info (str "A from-json shape is a type keyword, a vector or a map, found " (pr-str shape))
                               {:shape shape}))))
 
+(defn- lambda
+  "Reads a lambda whose parameters, given as symbols, are bound to `names` in its body."
+  [params names body]
+  (binding [*env* (merge *env* (zipmap params names))]
+    [:lambda (vec names) (read-expr body)]))
+
+(defn- read-fn-literal [[op params body & more]]
+  (when (or (not (vector? params)) (seq more))
+    (throw (ex-info "Expected (fn [params] body)" {:form (list* op params body more)})))
+  (if (= 'fn* op)
+    ;; Clojure's reader turns #(...) into fn* with gensym parameters
+    (lambda params (map #(keyword (str "__p" %)) (range 1 (inc (max 1 (count params))))) body)
+    (do (when (empty? params)
+          (throw (ex-info "A DuckDB lambda needs at least one parameter" {:params params})))
+        (lambda params (map column params) body))))
+
+(defn- read-fn
+  "Reads the function argument of `map`, `filter` or `reduce` as a lambda taking `arity` parameters."
+  [f arity]
+  (let [params (map #(symbol (str "__p" %)) (range 1 (inc arity)))]
+    (cond (keyword? f) (lambda params [:__p1] (list f (first params)))
+          (symbol? f) (lambda params (map keyword params) (apply list f params))
+          (and (seq? f) ('#{fn fn*} (first f))) (read-fn-literal f)
+          :else (throw (ex-info "Expected a function: #(...), (fn [x] ...), a keyword or a function name"
+                                {:form f})))))
+
 (defn read-expr [form]
   (cond
     (and (symbol? form) (contains? *env* form)) (*env* form)
@@ -88,6 +114,20 @@
                   [:get (read-expr x) (read-key k)]
                   (reduce (fn [acc k] [:get acc (read-key k)]) (read-expr x) k))]
       (if (= 4 (count form)) [:coalesce value (read-expr default)] value))
+    (and (seq? form) ('#{fn fn*} (first form))) (read-fn-literal form)
+    (and (seq? form) ('#{map filter remove} (first form)))
+    (let [[op f xs & more] form
+          [_ names body :as fn] (read-fn f 1)]
+      (when (or (nil? xs) (seq more))
+        (throw (ex-info (str "Expected (" op " f xs) over one list") {:form form})))
+      [(if (= 'map op) :list_transform :list_filter) (read-expr xs)
+       (if (= 'remove op) [:lambda names [:not body]] fn)])
+    (and (seq? form) (= 'reduce (first form)))
+    (let [[_ f a b] form]
+      (if (= 4 (count form))
+        [:list_reduce (read-expr b) (read-fn f 2) (read-expr a)]
+        [:list_reduce (read-expr a) (read-fn f 2)]))
+    (and (seq? form) (= 'zipmap (first form))) (into [:map] (map read-expr (rest form)))
     (and (seq? form) (= 'from-json (first form)))
     [:from_json (read-expr (second form)) (json-shape (nth form 2))]
     (seq? form) (let [[op & args] form]

@@ -94,6 +94,15 @@
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one field of one value"
                         (c/read-query '(-> (from t) (select (:a x y)))))))
 
+(deftest reads-functions-over-lists
+  (is (= (str "SELECT list_transform(\"xs\", (lambda \"__p1\": (\"__p1\" * 2))) AS \"a\", "
+              "list_filter(\"xs\", (lambda \"__p1\": (NOT (\"__p1\")['ok']))) AS \"b\", "
+              "list_reduce(\"xs\", (lambda \"acc\", \"x\": (\"acc\" + \"x\")), 0) AS \"c\" FROM \"t\"")
+         (c/sql (q (-> (from t) (select [a (map #(* % 2) xs) b (remove :ok xs)
+                                          c (reduce (fn [acc x] (+ acc x)) 0 xs)]))))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected a function"
+                        (c/read-query '(-> (from t) (select (map 1 xs)))))))
+
 (deftest flattens-stages-into-one-select
   (is (= (str "SELECT \"region\", sum(\"amount\") AS \"total\" FROM \"orders\" AS \"o\" "
               "WHERE (\"status\" = 'active') GROUP BY \"region\" ORDER BY \"total\" DESC LIMIT 3")

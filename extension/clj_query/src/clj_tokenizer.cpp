@@ -66,7 +66,7 @@ static idx_t SkipForm(const string &sql, idx_t start, idx_t discard_pos) {
 	if (sql[i] == '"' || sql[i] == '\'') {
 		return SkipString(sql, i);
 	}
-	if (sql[i] == '#' && i + 1 < sql.size() && sql[i + 1] == '{') {
+	if (sql[i] == '#' && i + 1 < sql.size() && (sql[i + 1] == '{' || sql[i + 1] == '(')) {
 		i++;
 	}
 	if (sql[i] != '(' && sql[i] != '[' && sql[i] != '{') {
@@ -200,7 +200,7 @@ bool CljTokenizer::TokenizeInput(TokenizerBehavior &behavior) const {
 			continue;
 		}
 		statement_start = false;
-		if (c == '#' && i + 1 < sql.size() && sql[i + 1] == '{') {
+		if (c == '#' && i + 1 < sql.size() && (sql[i + 1] == '{' || sql[i + 1] == '(')) {
 			behavior.PushToken(i, i + 2, TokenType::OPERATOR);
 			i += 2;
 			continue;

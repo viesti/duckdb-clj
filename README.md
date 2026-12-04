@@ -112,6 +112,17 @@ Vectors and maps in expressions build DuckDB lists and structs: `[1 2 3]` and `{
 | `(-> x :user :address :city)`, `(->> x (f a))` | Threads a value through fields and calls inside an expression, as in Clojure. |
 | `(from-json doc {:plan :string :seats :int :tags [:string]})` | Converts JSON into a typed struct, so fields come back as `VARCHAR`, `INTEGER` and so on instead of JSON. |
 
+Lists take Clojure's sequence functions. Their function argument is `#(...)` (with `%`, `%1`, `%2`), `(fn [x] ...)`, a keyword such as `:name`, or a function name such as `upper` or `+`:
+
+| Form | Meaning |
+| --- | --- |
+| `(map f xs)` | `list_transform`, as in `(map :name members)`. |
+| `(filter f xs)`, `(remove f xs)` | `list_filter`, keeping or dropping the elements `f` is true for. |
+| `(reduce f xs)`, `(reduce f init xs)` | `list_reduce`, as in `(reduce + amounts)`. |
+| `(zipmap ks vs)` | Builds a DuckDB `MAP` from a list of keys and a list of values. |
+
+`->>` threads a list through them: `(->> members (filter #(= (:role %) "admin")) (map :name))`. Inside `#(...)`, `%` names the parameter rather than modulo; use `mod` there. `#(...)` literals cannot be nested, as in Clojure.
+
 Keyword keys follow the same kebab-to-snake rule as column names (`:total-sales` reads `total_sales`), and string keys are used as written (`(get doc "user-id")`).
 
 Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Clojure's. The language also has `and`, `or`, `not`, `nil?`, `some?`, `(in x [...])` (a set `#{...}` works too, and `(#{"eu" "us"} region)` tests membership as in Clojure), arithmetic, `like`, `ilike`, `if`, `cond` (with `:else`), `str`, `(count)` and `count-distinct`. Any other head becomes a DuckDB function call. Names are kebab-case: `total-sales`, `:total-sales` and `o.customer-id` refer to `total_sales` and `o.customer_id`. A single `;` ends a statement, `;;` starts a comment, and `#_` drops the form after it, so `#_(where ...)` switches off one stage of a pipeline. Clojure reads a lone `;` as a comment, so the same `.cljq` file also loads on the host.
@@ -209,6 +220,20 @@ A vector of row vectors is a source of its own, like SQL's `VALUES`. Here a smal
     (select id [event (from-json payload {:type :string :user {:email :string :plan :string}})])
     (where (#{"pro" "team"} (-> event :user :plan)))
     (select id [kind (:type event) email (get-in event [:user :email])]));
+```
+
+### Functions over lists
+
+```clojure
+(def teams
+  (from [[1 [{:name "Ada" :role "admin"} {:name "Bob" :role "dev"} {:name "Cy" :role "admin"}] [3 4 5]]]
+        :as t [id members amounts]));
+
+(-> (from teams)
+    (select id [admins (->> members (filter #(= (:role %) "admin")) (map :name))
+                devs   (->> members (remove #(= (:role %) "admin")) (map :name))
+                total  (reduce + amounts)
+                squares (reduce (fn [acc x] (+ acc (* x x))) 0 amounts)]));
 ```
 
 ### Comparing rows with a total

@@ -66,10 +66,16 @@ private:
 	ParseResult &Placeholder(unique_ptr<ParsedExpression> expr);
 	unique_ptr<ParsedExpression> TransformKey(ParseResult &parse_result);
 	unique_ptr<ParsedExpression> TransformMap(ParseResult &parse_result);
+	unique_ptr<ParsedExpression> TransformFnLiteral(ParseResult &parse_result);
+	//! Transforms the function argument of `map`, `filter` or `reduce` into a lambda taking `arity` parameters.
+	unique_ptr<ParsedExpression> TransformFn(ParseResult &parse_result, idx_t arity);
 
 	unordered_set<string> table_params;
 	vector<unique_ptr<ParseResult>> placeholder_nodes;
 	vector<unique_ptr<ParsedExpression>> placeholder_exprs;
+	//! Set while transforming the body of a `#(...)` literal, where `%` and `%N` name its parameters.
+	bool in_fn_literal = false;
+	idx_t fn_literal_arity = 0;
 };
 
 } // namespace duckdb

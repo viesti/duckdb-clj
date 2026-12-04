@@ -12,6 +12,7 @@
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -216,6 +217,8 @@ static bool IsNumberText(const string &text) {
 	return text.size() > idx_t(start) && StringUtil::CharacterIsDigit(text[start]);
 }
 
+static bool IsIntegerText(const string &text);
+
 //! Starts the text of atoms made by `Placeholder`; the tokenizer never produces it.
 static const char PLACEHOLDER_PREFIX = '\x01';
 
@@ -226,6 +229,11 @@ unique_ptr<ParsedExpression> CljTransformer::TransformAtom(const string &text) {
 			throw InternalException("Placeholder %s was used twice", text.substr(1));
 		}
 		return std::move(expr);
+	}
+	if (in_fn_literal && text[0] == '%' && (text.size() == 1 || IsIntegerText(text.substr(1)))) {
+		auto position = text.size() == 1 ? idx_t(1) : idx_t(std::stoull(text.substr(1)));
+		fn_literal_arity = MaxValue(fn_literal_arity, position);
+		return make_uniq<ColumnRefExpression>(Identifier("__p" + to_string(position)));
 	}
 	if (text[0] == '"' || text[0] == '\'') {
 		return ConstantExpression::String(UnescapeString(text));
@@ -421,6 +429,55 @@ static string JsonShape(ParseResult &parse_result) {
 	throw ParserException("A from-json shape is a type keyword, a vector or a map");
 }
 
+static vector<string> Parameters(idx_t arity) {
+	vector<string> result;
+	for (idx_t i = 1; i <= MaxValue<idx_t>(arity, 1); i++) {
+		result.push_back("__p" + to_string(i));
+	}
+	return result;
+}
+
+unique_ptr<ParsedExpression> CljTransformer::TransformFnLiteral(ParseResult &parse_result) {
+	if (in_fn_literal) {
+		throw ParserException("#(...) literals cannot be nested; use (fn [x] ...) for the inner one");
+	}
+	in_fn_literal = true;
+	fn_literal_arity = 0;
+	unique_ptr<ParsedExpression> body;
+	try {
+		body = TransformForms(Args(parse_result));
+	} catch (...) {
+		in_fn_literal = false;
+		throw;
+	}
+	in_fn_literal = false;
+	return make_uniq<LambdaExpression>(Parameters(fn_literal_arity), std::move(body));
+}
+
+unique_ptr<ParsedExpression> CljTransformer::TransformFn(ParseResult &parse_result, idx_t arity) {
+	auto &node = Unwrap(parse_result);
+	if (node.type == ParseResultType::TOKEN) {
+		auto params = Parameters(arity);
+		auto text = node.Cast<TokenParseResult>().text;
+		if (text[0] == ':') {
+			auto param = make_uniq<ColumnRefExpression>(Identifier(params[0]));
+			return make_uniq<LambdaExpression>(params,
+			                                   Subscript(std::move(param), ConstantExpression::String(SqlName(text))));
+		}
+		// a symbol such as `upper` or `+` is called with the lambda's parameters
+		vector<reference<ParseResult>> forms {node};
+		for (auto &param : params) {
+			forms.push_back(Placeholder(make_uniq<ColumnRefExpression>(Identifier(param))));
+		}
+		return make_uniq<LambdaExpression>(params, TransformForms(std::move(forms)));
+	}
+	auto result = TransformExpression(node);
+	if (result->GetExpressionClass() != ExpressionClass::LAMBDA) {
+		throw ParserException("Expected a function: #(...), (fn [x] ...), a keyword or a function name");
+	}
+	return result;
+}
+
 unique_ptr<ParsedExpression> CljTransformer::TransformThread(vector<reference<ParseResult>> &forms, bool last) {
 	if (forms.size() < 2) {
 		throw ParserException("(%s x forms...) needs a value to thread", last ? "->>" : "->");
@@ -492,6 +549,51 @@ unique_ptr<ParsedExpression> CljTransformer::TransformForms(vector<reference<Par
 			return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE, std::move(children));
 		}
 		return result;
+	}
+	if (head == "fn") {
+		auto &params = Unwrap(forms[1].get());
+		if (arg_count != 2 || params.Name() != "CljVec") {
+			throw ParserException("Expected (fn [params] body)");
+		}
+		vector<string> names;
+		for (auto &param : Args(params)) {
+			names.push_back(SqlName(AtomText(param.get())));
+		}
+		if (names.empty()) {
+			throw ParserException("A DuckDB lambda needs at least one parameter");
+		}
+		return make_uniq<LambdaExpression>(names, TransformExpression(forms[2].get()));
+	}
+	if (head == "map" || head == "filter" || head == "remove") {
+		if (arg_count != 2) {
+			throw ParserException("Expected (%s f xs) over one list", head);
+		}
+		auto fn = TransformFn(forms[1].get(), 1);
+		if (head == "remove") {
+			auto &lambda = fn->Cast<LambdaExpression>();
+			lambda.RightMutable() =
+			    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, std::move(lambda.RightMutable()));
+		}
+		vector<unique_ptr<ParsedExpression>> children;
+		children.push_back(TransformExpression(forms[2].get()));
+		children.push_back(std::move(fn));
+		return make_uniq<FunctionExpression>(Identifier(head == "map" ? "list_transform" : "list_filter"),
+		                                     std::move(children));
+	}
+	if (head == "reduce") {
+		if (arg_count != 2 && arg_count != 3) {
+			throw ParserException("Expected (reduce f xs) or (reduce f init xs)");
+		}
+		vector<unique_ptr<ParsedExpression>> children;
+		children.push_back(TransformExpression(forms[arg_count].get()));
+		children.push_back(TransformFn(forms[1].get(), 2));
+		if (arg_count == 3) {
+			children.push_back(TransformExpression(forms[2].get()));
+		}
+		return make_uniq<FunctionExpression>(Identifier("list_reduce"), std::move(children));
+	}
+	if (head == "zipmap") {
+		return make_uniq<FunctionExpression>(Identifier("map"), transform_args(1));
 	}
 	if (head == "from-json") {
 		if (arg_count != 2) {
@@ -601,6 +703,9 @@ unique_ptr<ParsedExpression> CljTransformer::TransformExpression(ParseResult &pa
 	}
 	if (node.Name() == "CljMap") {
 		return TransformMap(node);
+	}
+	if (node.Name() == "CljFnLiteral") {
+		return TransformFnLiteral(node);
 	}
 	if (node.Name() == "CljSet") {
 		throw ParserException("A set #{...} is only allowed as a membership test: (#{...} x) or (in x #{...})");
