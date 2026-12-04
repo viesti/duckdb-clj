@@ -24,12 +24,27 @@ The tests run every query through both implementations and compare the results.
 (from (orders-by-region 100));
 ```
 
+## Trying it without building
+
+CI builds the extension for linux_amd64, linux_arm64 and osx_arm64 and publishes the builds as a DuckDB extension repository on GitHub Pages. The builds load into DuckDB v2.0.1 only (the CLI, the Python client or the JDBC driver), and DuckDB needs to allow unsigned extensions:
+
+```sql
+-- duckdb -unsigned
+INSTALL clj_query FROM 'https://viesti.github.io/duckdb-clj';
+LOAD clj_query;
+SET current_dialect = 'clojure';
+(-> (from (range 5)) (where (> range 2)));
+```
+
+Each workflow run also keeps the builds as artifacts named `clj_query-<platform>`.
+
 ## Running it
 
 ```bash
 make configure build   # clones DuckDB v2.0.1 into vendor/ and builds the shell and the extension (~15 min the first time)
 make test              # Clojure unit tests plus the host/native cross-checks
 make shell             # DuckDB shell with the clojure dialect selected
+make repo              # lays out build/repo as an extension repository for this platform
 ```
 
 The built shell has the extension linked in. The loadable build is at build/release/extension/clj_query/clj_query.duckdb_extension. It loads into any DuckDB v2.0.1 that allows unsigned extensions, including the `org.duckdb/duckdb_jdbc 2.0.1.0` driver (see `duckdb-lisp.db/connect`):
@@ -45,7 +60,7 @@ RESET current_dialect;
 
 | Form | Meaning |
 | --- | --- |
-| `(from t)`, `(from t :as a)` | Reads a table, view, CTE, file (`(from "x.parquet")`) or table function (`(from (range 10))`). |
+| `(from t)`, `(from t :as a)`, `(from t :as a [col ...])` | Reads a table, view, CTE, file (`(from "x.parquet")`) or table function (`(from (range 10))`). A column list renames the first columns in order. |
 | `(-> rel stage...)` | Threads a relation through stages. |
 | `(where p)` | Filters rows. |
 | `(select e... [name e ...])` | Projects. A binding vector, as in `let`, names its expressions in order. |
@@ -96,3 +111,44 @@ Queries compose at three levels.
 - No window functions, `UNION`, `CAST` or DML yet.
 - When a built-in stage is malformed, for example `(where)`, the error names the stage rather than the exact missing argument.
 - Autocomplete in the shell does not suggest dialect forms, because the terminal matcher reports no suggestions.
+
+## Examples
+
+These examples use the tables in examples/fixtures.sql and run in `make shell` after `.read examples/fixtures.sql`.
+
+### Naming intermediate results with `let`
+
+Each binding in `let` becomes a common table expression. A later binding and the body can read earlier ones with `from`.
+
+```clojure
+(let [eu        (-> (from customers) (where (= region "eu")))
+      eu-orders (-> (from orders :as o)
+                    (join (from eu :as e) (= o.customer-id e.id)))]
+  (-> (from eu-orders)
+      (aggregate [name] [total (sum amount)])));
+```
+
+### Naming the columns of a source
+
+examples/readings.csv has no header row, so DuckDB names its columns `column0`, `column1` and `column2`. A column list after `:as` gives them names:
+
+```clojure
+(-> (from "examples/readings.csv" :as r [sensor at celsius])
+    (aggregate [sensor] [low (min celsius) high (max celsius)])
+    (order-by sensor));
+```
+
+The same works for table functions, whose output columns are often named after the function: `(from (generate-series 1 3) :as g [n])`.
+
+### Comparing rows with a total
+
+An aggregate without keys produces one row, which `cross-join` attaches to every reading:
+
+```clojure
+(let [readings (from "examples/readings.csv" :as r [sensor at celsius])
+      overall  (-> (from readings) (aggregate [] [mean (avg celsius)]))]
+  (-> (from readings)
+      (cross-join (from overall))
+      (where (> celsius mean))
+      (select sensor at celsius)));
+```

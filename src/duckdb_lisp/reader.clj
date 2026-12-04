@@ -101,8 +101,14 @@
 
 (defn read-relation [form]
   (case (head form)
-    from (let [[_ source _as alias] form]
-           (read-source source (some-> alias column)))
+    from (let [[_ source as alias columns & more] form]
+           (when-not (and (or (nil? as) (and (= :as as) (symbol? alias)))
+                          (or (nil? columns) (vector? columns))
+                          (empty? more))
+             (throw (ex-info "Expected (from source), (from source :as a) or (from source :as a [col ...])"
+                             {:form form})))
+           (-> (read-source source (some-> alias column))
+               (ast/with-columns (map column columns))))
     -> (reduce read-stage (read-relation (second form)) (drop 2 form))
     let (let [[_ bindings body] form]
           (ast/let-rel (for [[n rel] (partition 2 bindings)]

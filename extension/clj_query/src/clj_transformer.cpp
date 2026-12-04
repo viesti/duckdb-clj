@@ -500,8 +500,15 @@ CljRel CljTransformer::TransformRelation(ParseResult &parse_result) {
 		CljRel rel;
 		auto ref = TransformSource(args[0].get());
 		if (args.size() > 1) {
-			rel.alias = SqlName(AtomText(Args(args[1].get())[0].get()));
+			auto as = Args(args[1].get());
+			rel.alias = SqlName(AtomText(as[0].get()));
 			ref->alias = Identifier(rel.alias);
+			if (as.size() > 1) {
+				// `:as t [a b]` renames the first columns in order, like SQL's `AS t(a, b)`
+				for (auto &column : Args(as[1].get())) {
+					ref->column_name_alias.emplace_back(SqlName(AtomText(column.get())));
+				}
+			}
 		} else if (ref->type == TableReferenceType::BASE_TABLE) {
 			rel.alias = ref->Cast<BaseTableRef>().Table().GetIdentifierName();
 		}
