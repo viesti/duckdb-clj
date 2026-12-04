@@ -16,13 +16,23 @@
   ([f args] (table-fn f args nil))
   ([f args alias] {:op :table-fn :fn f :args (vec args) :alias alias}))
 
+(defn values-rel
+  "Reads inline rows, each a vector of expressions of the same length."
+  ([rows] (values-rel rows nil))
+  ([rows alias]
+   (let [widths (set (map count rows))]
+     (when (or (empty? rows) (< 1 (count widths)))
+       (throw (ex-info "Inline rows must be a non-empty vector of rows with the same number of values"
+                       {:rows rows}))))
+   {:op :values :rows (mapv vec rows) :alias alias}))
+
 (defn rename
   "Names a relation so its columns can be qualified with `alias`."
   [source alias]
   {:op :rename :source source :alias alias})
 
 (defn with-columns
-  "Renames the first columns of a `scan`, `table-fn` or `rename` node in order, like SQL's `AS t(a, b)`."
+  "Renames the first columns of a `scan`, `table-fn`, `values` or `rename` node in order, like SQL's `AS t(a, b)`."
   [node columns]
   (cond-> node (seq columns) (assoc :columns (vec columns))))
 
@@ -94,6 +104,8 @@
                    [:columns {:optional true} [:vector ::name]]]]
            [:table-fn [:map [:op [:= :table-fn]] [:fn ::name] [:args [:vector [:ref ::expr]]]
                        [:alias [:maybe ::name]] [:columns {:optional true} [:vector ::name]]]]
+           [:values [:map [:op [:= :values]] [:rows [:vector [:vector [:ref ::expr]]]]
+                     [:alias [:maybe ::name]] [:columns {:optional true} [:vector ::name]]]]
            [:rename [:map [:op [:= :rename]] [:source [:ref ::node]] [:alias ::name]
                      [:columns {:optional true} [:vector ::name]]]]
            [:filter [:map [:op [:= :filter]] [:source [:ref ::node]] [:pred [:ref ::expr]]]]

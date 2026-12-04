@@ -66,6 +66,14 @@
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected \(from source\)"
                         (c/read-query '(from t [a])))))
 
+(deftest reads-inline-rows
+  (is (= "SELECT * FROM (VALUES (1, 'eu'), (2, NULL)) AS \"o\"(\"id\", \"region\")"
+         (c/sql (q (from [[1 "eu"] [2 nil]] :as o [id region])))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"same number of values"
+                        (c/read-query '(from [[1 2] [3]]))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"vector of row vectors"
+                        (c/read-query '(from [1 2])))))
+
 (deftest flattens-stages-into-one-select
   (is (= (str "SELECT \"region\", sum(\"amount\") AS \"total\" FROM \"orders\" AS \"o\" "
               "WHERE (\"status\" = 'active') GROUP BY \"region\" ORDER BY \"total\" DESC LIMIT 3")

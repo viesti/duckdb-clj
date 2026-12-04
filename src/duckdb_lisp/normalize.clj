@@ -38,7 +38,7 @@
   "Names under which the columns of `node` can be qualified."
   [node]
   (case (:op node)
-    (:scan :table-fn) (cond-> #{} (:alias node) (conj (:alias node))
+    (:scan :table-fn :values) (cond-> #{} (:alias node) (conj (:alias node))
                         (and (nil? (:alias node)) (keyword? (:table node))) (conj (:table node)))
     :rename #{(:alias node)}
     (:filter :order :limit :distinct) (aliases (:source node))

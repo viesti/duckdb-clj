@@ -70,6 +70,11 @@
     (relation-form? form)
     (cond-> (read-relation form) alias (ast/rename alias))
 
+    (vector? form)
+    (do (when-not (every? vector? form)
+          (throw (ex-info "Inline rows are a vector of row vectors: (from [[1 \"a\"] [2 \"b\"]])" {:form form})))
+        (ast/values-rel (map #(map read-expr %) form) alias))
+
     (seq? form)
     (ast/table-fn (column (first form)) (map read-expr (rest form)) alias)
 

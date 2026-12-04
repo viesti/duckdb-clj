@@ -51,9 +51,9 @@ SET current_dialect = 'clojure';</code></pre>
     <code>FORCE INSTALL clj_query FROM '__URL__';</code></p>
 
   <h2>Try it</h2>
-  <p>SQL keeps working in the dialect. A statement that does not start with <code>(</code> is read as SQL:</p>
-<pre><code>CREATE TABLE orders AS
-  SELECT * FROM (VALUES (1, 'eu', 120), (2, 'us', 80), (3, 'eu', 300), (4, 'apac', 950)) t(id, region, amount);</code></pre>
+  <p>Write a few rows inline and name their columns. <code>def</code> stores the query as a view:</p>
+<pre><code>(def orders
+  (from [[1 "eu" 120] [2 "us" 80] [3 "eu" 300] [4 "apac" 950]] :as o [id region amount]));</code></pre>
   <p>Queries thread a relation through stages:</p>
 <pre><code>(-&gt; (from orders) (where (&gt; amount 100)) (select id region));
 
@@ -69,6 +69,7 @@ SET current_dialect = 'clojure';</code></pre>
 
 RESET current_dialect;
 SELECT * FROM at_least('orders', 200);</code></pre>
+  <p>SQL also works without leaving the dialect. A statement that does not start with <code>(</code> is read as SQL.</p>
 
   <h2>From Python</h2>
 <pre><code>import duckdb
