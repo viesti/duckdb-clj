@@ -7,6 +7,7 @@
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -392,6 +394,18 @@ unique_ptr<ParsedExpression> CljTransformer::TransformMap(ParseResult &parse_res
 	return make_uniq<FunctionExpression>(Identifier("struct_pack"), std::move(fields));
 }
 
+//! Returns the DuckDB type name for a type keyword such as `:int` or `:string`.
+static string TypeName(const string &keyword) {
+	static const unordered_map<string, string> TYPES {
+	    {"int", "INTEGER"},     {"integer", "INTEGER"}, {"long", "BIGINT"},     {"bigint", "BIGINT"},
+	    {"double", "DOUBLE"},   {"float", "DOUBLE"},    {"string", "VARCHAR"},  {"varchar", "VARCHAR"},
+	    {"text", "VARCHAR"},    {"bool", "BOOLEAN"},    {"boolean", "BOOLEAN"}, {"date", "DATE"},
+	    {"timestamp", "TIMESTAMP"}, {"json", "JSON"}};
+	auto name = StringUtil::Lower(keyword.substr(1));
+	auto entry = TYPES.find(name);
+	return entry == TYPES.end() ? StringUtil::Upper(name) : entry->second;
+}
+
 //! Renders a from-json shape such as `{:a :int :tags [:varchar]}` as the JSON structure DuckDB's from_json takes.
 static string JsonShape(ParseResult &parse_result) {
 	auto &node = CljTransformer::Unwrap(parse_result);
@@ -400,14 +414,7 @@ static string JsonShape(ParseResult &parse_result) {
 		if (text.empty() || text[0] != ':') {
 			throw ParserException("A from-json type is a keyword such as :int or :varchar, found %s", text);
 		}
-		static const unordered_map<string, string> TYPES {
-		    {"int", "INTEGER"},     {"integer", "INTEGER"}, {"long", "BIGINT"},     {"bigint", "BIGINT"},
-		    {"double", "DOUBLE"},   {"float", "DOUBLE"},    {"string", "VARCHAR"},  {"varchar", "VARCHAR"},
-		    {"text", "VARCHAR"},    {"bool", "BOOLEAN"},    {"boolean", "BOOLEAN"}, {"date", "DATE"},
-		    {"timestamp", "TIMESTAMP"}, {"json", "JSON"}};
-		auto name = StringUtil::Lower(text.substr(1));
-		auto entry = TYPES.find(name);
-		return "\"" + (entry == TYPES.end() ? StringUtil::Upper(name) : entry->second) + "\"";
+		return "\"" + TypeName(text) + "\"";
 	}
 	auto forms = CljTransformer::Args(node);
 	if (node.Name() == "CljVec") {
@@ -429,6 +436,28 @@ static string JsonShape(ParseResult &parse_result) {
 		return result + "}";
 	}
 	throw ParserException("A from-json shape is a type keyword, a vector or a map");
+}
+
+//! Builds the target of `cast`: a type keyword such as `:double`, or a vector with parameters such as `[:decimal 10 2]`.
+static unique_ptr<TypeExpression> CastType(ParseResult &parse_result) {
+	auto &node = CljTransformer::Unwrap(parse_result);
+	auto text = AtomTextOrEmpty(node);
+	vector<unique_ptr<ParsedExpression>> params;
+	if (node.type != ParseResultType::TOKEN && node.Name() == "CljVec") {
+		auto forms = CljTransformer::Args(node);
+		text = forms.empty() ? string() : AtomTextOrEmpty(forms[0].get());
+		for (idx_t i = 1; i < forms.size(); i++) {
+			auto param = AtomTextOrEmpty(forms[i].get());
+			if (param.empty() || !StringUtil::CharacterIsDigit(param[0])) {
+				throw ParserException("A type parameter is a number, as in [:decimal 10 2], found %s", param);
+			}
+			params.push_back(ConstantExpression::Integer(std::stoll(param)));
+		}
+	}
+	if (text.empty() || text[0] != ':') {
+		throw ParserException("A cast type is a keyword such as :double, or a vector such as [:decimal 10 2]");
+	}
+	return make_uniq<TypeExpression>(TypeName(text), std::move(params));
 }
 
 static vector<string> Parameters(idx_t arity) {
@@ -596,6 +625,13 @@ unique_ptr<ParsedExpression> CljTransformer::TransformForms(vector<reference<Par
 	}
 	if (head == "zipmap") {
 		return make_uniq<FunctionExpression>(Identifier("map"), transform_args(1));
+	}
+	if (head == "cast" || head == "try-cast") {
+		if (arg_count != 2) {
+			throw ParserException("Expected (%s x type), as in (%s price :double)", head, head);
+		}
+		return make_uniq<CastExpression>(CastType(forms[2].get()), TransformExpression(forms[1].get()),
+		                                 head == "try-cast");
 	}
 	if (head == "from-json") {
 		if (arg_count != 2) {
@@ -790,6 +826,20 @@ unique_ptr<TableRef> CljTransformer::TransformSource(ParseResult &parse_result) 
 	if (node.Name() == "CljCall") {
 		auto ref = make_uniq<TableFunctionRef>();
 		ref->function = TransformCall(node);
+		auto forms = Args(node);
+		auto &last = Unwrap(forms.back().get());
+		if (forms.size() > 1 && last.type != ParseResultType::TOKEN && last.Name() == "CljMap") {
+			// an options map at the end supplies named parameters, so (read-csv "f" {:delim ";"}) passes delim := ';'
+			// the table function binder reads a parameter's name from the alias of its value
+			auto &args = ref->function->Cast<FunctionExpression>().GetArgumentsMutable();
+			auto options = std::move(args.back().GetExpressionMutable());
+			args.pop_back();
+			for (auto &option : options->Cast<FunctionExpression>().GetArgumentsMutable()) {
+				auto value = std::move(option.GetExpressionMutable());
+				value->SetAlias(option.GetName());
+				args.emplace_back(std::move(value));
+			}
+		}
 		return std::move(ref);
 	}
 	if (node.Name() == "CljRows") {

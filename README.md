@@ -89,6 +89,7 @@ RESET current_dialect;
 | Form | Meaning |
 | --- | --- |
 | `(from t)`, `(from t :as a)`, `(from t :as a [col ...])` | Reads a table, view, CTE, file (`(from "x.parquet")`) or table function (`(from (range 10))`). A column list renames the first columns in order. |
+| `(from (read-csv "x.csv" {:delim ";"}))` | Passes an options map at the end of a table-function call as named parameters (`delim := ';'`). |
 | `(from [[1 "a"] [2 "b"]] :as t [id name])` | Reads inline rows (SQL's `VALUES`). Without a column list the columns are `col0`, `col1`, .... |
 | `(-> rel stage...)` | Threads a relation through stages. |
 | `(where p)` | Filters rows. |
@@ -129,6 +130,8 @@ Keyword keys follow the same kebab-to-snake rule as column names (`:total-sales`
 
 Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Clojure's. The language also has `and`, `or`, `not`, `nil?`, `some?`, `(in x [...])` (a set `#{...}` works too, and `(#{"eu" "us"} region)` tests membership as in Clojure), arithmetic, `like`, `ilike`, `if`, `cond` (with `:else`), `str`, `(count)` and `count-distinct`. Any other head becomes a DuckDB function call. Names are kebab-case: `total-sales`, `:total-sales` and `o.customer-id` refer to `total_sales` and `o.customer_id`. A single `;` ends a statement, `;;` starts a comment, and `#_` drops the form after it, so `#_(where ...)` switches off one stage of a pipeline.
 
+`(cast x :double)` converts a value to another type, and `(try-cast x :int)` gives NULL when the conversion fails. A type is a keyword (`:int`, `:long`, `:double`, `:string`, `:bool`, `:date`, `:timestamp`, or any DuckDB type name such as `:uuid`), or a vector with parameters such as `[:decimal 10 2]`.
+
 ## Layout
 
 | Path | Contents |
@@ -158,7 +161,7 @@ Queries compose at three levels.
 
 ## Limits
 
-- No `UNION`, `CAST` or DML yet. Window frames other than DuckDB's default cannot be written yet.
+- No `UNION` or DML yet. Window frames other than DuckDB's default cannot be written yet.
 - The DuckDB shell skips a line that starts with `#` at the start of a statement before the parser sees it, so a statement that opens with `#_` must be indented there. `duckdb -c`, JDBC and the Python client are not affected, and neither is `#_` inside a form.
 - A field read from JSON is still JSON (`"pro"` with quotes), so it does not compare with a plain string. Convert with `from-json` first. Positions in JSON arrays count from 0 in DuckDB, so an integer key on raw JSON is one off; `from-json` turns JSON arrays into lists, where integer keys count correctly.
 - Macros live in the database instance's memory, not in the database file, so a module that defines them has to be loaded again after a restart. A macro is recorded when its form is read, so the DuckDB shell can record a complete `defmacro` while highlighting it, before Enter. Macros are not hygienic: a template's symbols are used as written.
@@ -272,6 +275,17 @@ examples/readings.csv has no header row, so DuckDB names its columns `column0`, 
 ```
 
 The same works for table functions, whose output columns are often named after the function: `(from (generate-series 1 3) :as g [n])`.
+
+### Reading files with options
+
+examples/prices.csv uses `;` between fields and a decimal comma (`3,094`), as Finnish exports often do. An options map at the end of `read-csv` passes DuckDB's CSV options, so the prices are read as numbers:
+
+```clojure
+(-> (from (read-csv "examples/prices.csv" {:delim ";" :decimal-separator ","}) :as p [at price])
+    (aggregate [] [n (count) high (max price)]));
+```
+
+Once a value is a string, `cast` converts it instead: `(cast (replace price "," ".") :double)`.
 
 ### Inline data
 
