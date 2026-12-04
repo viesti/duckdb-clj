@@ -41,6 +41,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # in a container the checkout belongs to another user, and the Makefile reads the build version from git
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Install ccache
         run: |
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"

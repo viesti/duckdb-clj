@@ -67,7 +67,7 @@ SQL still works while the dialect is active. Any statement that does not start w
 SELECT region, count(*) AS n FROM orders GROUP BY region;
 ```
 
-`INSTALL` keeps an extension that is already installed. After a new build is published, run `FORCE INSTALL clj_query FROM duckdb_clj;` to replace it. The signing key's fingerprint is on the repository page, and `SELECT key_fingerprints FROM duckdb_extension_repositories() WHERE repository_name = 'duckdb_clj'` shows the key DuckDB stored. `SELECT installed_from FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows where the installed copy came from.
+`INSTALL` keeps an extension that is already installed. After a new build is published, run `FORCE INSTALL clj_query FROM duckdb_clj;` to replace it. Each build carries the commit it was built from as its version, for example `v0.1.0-g84f74f0`, and `SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows which build is installed. The signing key's fingerprint is on the repository page, and `SELECT key_fingerprints FROM duckdb_extension_repositories() WHERE repository_name = 'duckdb_clj'` shows the key DuckDB stored. `SELECT installed_from FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows where the installed copy came from.
 
 Each workflow run also keeps the builds as artifacts named `clj_query-<platform>`.
 
