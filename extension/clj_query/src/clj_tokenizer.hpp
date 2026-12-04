@@ -5,7 +5,7 @@
 namespace duckdb {
 
 //! Splits Clojure-style source into tokens: brackets, strings, numbers and symbols.
-//! A single `;` ends a statement and `;;` starts a line comment; commas are whitespace.
+//! A single `;` ends a statement and `;;` starts a line comment; commas are whitespace; `#_` drops the next form.
 //! A statement that does not start with `(` is SQL and goes through DuckDB's own tokenizer.
 class CljTokenizer final : public Tokenizer {
 public:

@@ -22,6 +22,84 @@ bool CljTokenizer::IsDelimiter(char c) {
 	}
 }
 
+//! Returns the position after the string literal that opens at `start`.
+static idx_t SkipString(const string &sql, idx_t start) {
+	auto quote = sql[start];
+	idx_t i = start + 1;
+	while (i < sql.size()) {
+		if (sql[i] == '\\' && quote == '"') {
+			i += 2;
+			continue;
+		}
+		if (sql[i] == quote) {
+			if (quote == '\'' && i + 1 < sql.size() && sql[i + 1] == '\'') {
+				i += 2;
+				continue;
+			}
+			return i + 1;
+		}
+		i++;
+	}
+	throw ParserException::SyntaxError(sql, "unterminated string literal", optional_idx(start));
+}
+
+//! Returns the position after the next form, for `#_`. A `#_` inside it discards one more form, as in Clojure.
+static idx_t SkipForm(const string &sql, idx_t start, idx_t discard_pos) {
+	idx_t i = start;
+	while (i < sql.size()) {
+		if (StringUtil::CharacterIsSpace(sql[i]) || sql[i] == ',') {
+			i++;
+		} else if (sql[i] == ';' && i + 1 < sql.size() && sql[i + 1] == ';') {
+			while (i < sql.size() && sql[i] != '\n') {
+				i++;
+			}
+		} else {
+			break;
+		}
+	}
+	if (i >= sql.size() || sql[i] == ')' || sql[i] == ']' || sql[i] == '}' || sql[i] == ';') {
+		throw ParserException::SyntaxError(sql, "#_ must be followed by a form to discard", optional_idx(discard_pos));
+	}
+	if (sql[i] == '#' && i + 1 < sql.size() && sql[i + 1] == '_') {
+		return SkipForm(sql, SkipForm(sql, i + 2, i), discard_pos);
+	}
+	if (sql[i] == '"' || sql[i] == '\'') {
+		return SkipString(sql, i);
+	}
+	if (sql[i] == '#' && i + 1 < sql.size() && sql[i + 1] == '{') {
+		i++;
+	}
+	if (sql[i] != '(' && sql[i] != '[' && sql[i] != '{') {
+		while (i < sql.size() && !CljTokenizer::IsDelimiter(sql[i])) {
+			i++;
+		}
+		return i;
+	}
+	idx_t depth = 0;
+	while (i < sql.size()) {
+		auto c = sql[i];
+		if (c == '"' || c == '\'') {
+			i = SkipString(sql, i);
+			continue;
+		}
+		if (c == ';' && i + 1 < sql.size() && sql[i + 1] == ';') {
+			while (i < sql.size() && sql[i] != '\n') {
+				i++;
+			}
+			continue;
+		}
+		if (c == '(' || c == '[' || c == '{') {
+			depth++;
+		} else if (c == ')' || c == ']' || c == '}') {
+			if (--depth == 0) {
+				return i + 1;
+			}
+		}
+		i++;
+	}
+	throw ParserException::SyntaxError(sql, "unbalanced brackets in the form after #_", optional_idx(discard_pos));
+}
+
 static bool IsOperatorSymbol(const string &sql, idx_t start, idx_t end) {
 	for (idx_t i = start; i < end; i++) {
 		if (!Tokenizer::CharacterIsOperator(sql[i])) {
@@ -113,39 +191,28 @@ bool CljTokenizer::TokenizeInput(TokenizerBehavior &behavior) const {
 			i++;
 			continue;
 		}
+		if (c == '#' && i + 1 < sql.size() && sql[i + 1] == '_') {
+			i = SkipForm(sql, i + 2, i);
+			continue;
+		}
 		if (statement_start && c != '(') {
 			i = TokenizeSql(behavior, i);
 			continue;
 		}
 		statement_start = false;
+		if (c == '#' && i + 1 < sql.size() && sql[i + 1] == '{') {
+			behavior.PushToken(i, i + 2, TokenType::OPERATOR);
+			i += 2;
+			continue;
+		}
 		if (c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}') {
 			behavior.PushToken(i, i + 1, TokenType::OPERATOR);
 			i++;
 			continue;
 		}
 		if (c == '"' || c == '\'') {
-			auto start = i++;
-			bool terminated = false;
-			while (i < sql.size()) {
-				if (sql[i] == '\\' && c == '"') {
-					i += 2;
-					continue;
-				}
-				if (sql[i] == c) {
-					// SQL-style doubled quote inside a single-quoted string
-					if (c == '\'' && i + 1 < sql.size() && sql[i + 1] == '\'') {
-						i += 2;
-						continue;
-					}
-					terminated = true;
-					i++;
-					break;
-				}
-				i++;
-			}
-			if (!terminated) {
-				throw ParserException::SyntaxError(sql, "unterminated string literal", optional_idx(start));
-			}
+			auto start = i;
+			i = SkipString(sql, start);
 			behavior.PushToken(start, i, TokenType::STRING_LITERAL);
 			continue;
 		}

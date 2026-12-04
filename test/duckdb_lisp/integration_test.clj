@@ -48,7 +48,12 @@
         (aggregate [region] [total (sum amount)]))"
    "(-> (from [[10 \"gold\"] [11 \"silver\"]] :as t [order-id tier]) (join (from orders :as o) (= t.order-id o.id))
         (select tier o.amount))"
-   "(from [[1 \"a\" true] [2 \"b\" nil]] :as t [id])"])
+   "(from [[1 \"a\" true] [2 \"b\" nil]] :as t [id])"
+   "(-> (from customers)
+        #_(where (= region \"eu\"))
+        (where (and (#{\"eu\" \"us\"} region) (not-in id #{2})))
+        #_ #_ (limit 1) (select region)
+        (select id name))"])
 
 (defn- host [q] (db/execute! *conn* (c/sql (c/read-query (read-string q)))))
 (defn- host-naive [q] (db/execute! *conn* (c/sql-naive (c/read-query (read-string q)))))

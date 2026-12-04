@@ -244,8 +244,8 @@ unique_ptr<ParsedExpression> CljTransformer::TransformAtom(const string &text) {
 
 vector<unique_ptr<ParsedExpression>> CljTransformer::TransformVector(ParseResult &parse_result) {
 	auto &node = Unwrap(parse_result);
-	if (node.Name() != "CljVec") {
-		throw ParserException("Expected a vector [...]");
+	if (node.Name() != "CljVec" && node.Name() != "CljSet") {
+		throw ParserException("Expected a vector [...] or a set #{...}");
 	}
 	vector<unique_ptr<ParsedExpression>> result;
 	for (auto &arg : Args(node)) {
@@ -408,8 +408,21 @@ unique_ptr<ParsedExpression> CljTransformer::TransformExpression(ParseResult &pa
 	if (node.Name() == "CljCall") {
 		return TransformCall(node);
 	}
+	if (node.Name() == "CljSetCall") {
+		// `(#{a b} x)` tests membership, like calling a set in Clojure
+		auto forms = Args(node);
+		vector<unique_ptr<ParsedExpression>> children;
+		children.push_back(TransformExpression(forms[1].get()));
+		for (auto &element : TransformVector(forms[0].get())) {
+			children.push_back(std::move(element));
+		}
+		return make_uniq<OperatorExpression>(ExpressionType::COMPARE_IN, std::move(children));
+	}
 	if (node.Name() == "CljVec") {
 		throw ParserException("A vector [...] is only allowed as the list of (in x [...])");
+	}
+	if (node.Name() == "CljSet") {
+		throw ParserException("A set #{...} is only allowed as a membership test: (#{...} x) or (in x #{...})");
 	}
 	throw ParserException("Expected an expression, found %s", node.Name());
 }
