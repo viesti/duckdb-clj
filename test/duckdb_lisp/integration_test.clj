@@ -107,3 +107,10 @@
           (db/execute-native! *conn* stmt))
         (is (= host-rows (native query)))
         (is (= region-rows (native "(from (orders-by-region 100))")))))))
+
+(deftest sql-runs-inside-the-dialect
+  (when native?
+    (db/execute-native! *conn* "CREATE TABLE notes AS SELECT * FROM (VALUES (1, 'a; b'), (2, 'c')) t(id, body)")
+    (is (= [{:id 1 :body "a; b"}]
+           (db/execute-native! *conn* "SELECT id, body FROM notes WHERE body LIKE '%;%'")))
+    (is (= [{:id 2}] (db/execute-native! *conn* "(-> (from notes) (where (= body \"c\")) (select id))")))))

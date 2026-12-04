@@ -51,11 +51,9 @@ SET current_dialect = 'clojure';</code></pre>
     <code>FORCE INSTALL clj_query FROM '__URL__';</code></p>
 
   <h2>Try it</h2>
-  <p>Create a table while still in SQL. SQL containing commas does not parse while the dialect is active, because the
-    dialect reads commas as whitespace.</p>
+  <p>SQL keeps working in the dialect. A statement that does not start with <code>(</code> is read as SQL:</p>
 <pre><code>CREATE TABLE orders AS
-  SELECT * FROM (VALUES (1, 'eu', 120), (2, 'us', 80), (3, 'eu', 300), (4, 'apac', 950)) t(id, region, amount);
-SET current_dialect = 'clojure';</code></pre>
+  SELECT * FROM (VALUES (1, 'eu', 120), (2, 'us', 80), (3, 'eu', 300), (4, 'apac', 950)) t(id, region, amount);</code></pre>
   <p>Queries thread a relation through stages:</p>
 <pre><code>(-&gt; (from orders) (where (&gt; amount 100)) (select id region));
 
