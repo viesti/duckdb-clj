@@ -40,16 +40,23 @@
   <p class="lead">A Clojure-style query language for DuckDB, loaded as an extension. Source and documentation are in
     <a href="https://github.com/__REPO__">__REPO__</a>.</p>
 
-  <p>This page is a DuckDB extension repository. The builds load into DuckDB v2.0.1 only, on linux_amd64,
-    linux_arm64 and osx_arm64. The extension is not signed, so DuckDB has to start with unsigned extensions allowed.</p>
+  <p>This page is a signed DuckDB extension repository. The builds load into DuckDB v2.0.1 only, on linux_amd64,
+    linux_arm64 and osx_arm64.</p>
 
   <h2>Install and switch to the dialect</h2>
-<pre><code>duckdb -unsigned</code></pre>
-<pre><code>INSTALL clj_query FROM '__URL__';
-LOAD clj_query;
+  <p>Add the repository once per machine. DuckDB fetches its signing key and stores it in
+    <code>~/.duckdb/extension_repositories</code>, then accepts only extensions signed with that key from this
+    repository:</p>
+<pre><code>SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY IF NOT EXISTS duckdb_clj WITH PREFIX '__URL__';
+INSTALL clj_query FROM duckdb_clj;</code></pre>
+  <p>Then, in every session:</p>
+<pre><code>LOAD clj_query FROM duckdb_clj;
 SET current_dialect = 'clojure';</code></pre>
   <p><code>RESET current_dialect;</code> switches back to SQL. To update an installed copy to the latest build, run
-    <code>FORCE INSTALL clj_query FROM '__URL__';</code></p>
+    <code>FORCE INSTALL clj_query FROM duckdb_clj;</code></p>
+  <p>The signing key's fingerprint is <code>__FINGERPRINT__</code>. <code>SELECT key_fingerprints FROM
+    duckdb_extension_repositories() WHERE repository_name = 'duckdb_clj'</code> shows the key DuckDB stored.</p>
 
   <h2>Try it</h2>
   <p>Write a few rows inline and name their columns. <code>def</code> stores the query as a view:</p>
@@ -167,18 +174,22 @@ SELECT id, with_vat(amount) FROM status_is('orders', 'cancelled');</code></pre>
   <h2>From Python</h2>
 <pre><code>import duckdb
 
-con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
-con.execute("INSTALL clj_query FROM '__URL__'")
-con.execute("LOAD clj_query")
+con = duckdb.connect()
+con.execute("SET allow_extension_repositories = 'allowed'")
+con.execute("CREATE EXTENSION REPOSITORY IF NOT EXISTS duckdb_clj WITH PREFIX '__URL__'")
+con.execute("INSTALL clj_query FROM duckdb_clj")
+con.execute("LOAD clj_query FROM duckdb_clj")
 con.execute("SET current_dialect = 'clojure'")
 con.execute("(-&gt; (from (range 5) :as r [n]) (where (&gt; n 2)))").fetchall()</code></pre>
 
   <h2>From Clojure with next.jdbc</h2>
 <pre><code>(require '[next.jdbc :as jdbc])
 
-(with-open [conn (jdbc/get-connection {:jdbcUrl "jdbc:duckdb:" :allow_unsigned_extensions "true"})]
-  (jdbc/execute! conn ["INSTALL clj_query FROM '__URL__'"])
-  (jdbc/execute! conn ["LOAD clj_query"])
+(with-open [conn (jdbc/get-connection {:jdbcUrl "jdbc:duckdb:"})]
+  (jdbc/execute! conn ["SET allow_extension_repositories = 'allowed'"])
+  (jdbc/execute! conn ["CREATE EXTENSION REPOSITORY IF NOT EXISTS duckdb_clj WITH PREFIX '__URL__'"])
+  (jdbc/execute! conn ["INSTALL clj_query FROM duckdb_clj"])
+  (jdbc/execute! conn ["LOAD clj_query FROM duckdb_clj"])
   (jdbc/execute! conn ["SET current_dialect = 'clojure'"])
   (jdbc/execute! conn ["(-&gt; (from (range 5) :as r [n]) (where (&gt; n 2)))"]))</code></pre>
   <p class="comment">This needs <code>org.duckdb/duckdb_jdbc</code> 2.0.1.0.</p>

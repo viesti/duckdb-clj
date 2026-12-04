@@ -34,15 +34,18 @@ The tests run every query through both implementations and compare the results.
 
 ## Installing the extension
 
-CI builds the extension for linux_amd64, linux_arm64 and osx_arm64 and publishes the builds as a DuckDB extension repository at https://kimmo.tiuhti.net/duckdb-clj. That page also has a walkthrough and snippets for Python and next.jdbc. The builds load into DuckDB v2.0.1 only. The extension is not signed, so start DuckDB with unsigned extensions allowed:
-
-```bash
-duckdb -unsigned
-```
+CI builds the extension for linux_amd64, linux_arm64 and osx_arm64 and publishes the builds as a DuckDB extension repository at https://kimmo.tiuhti.net/duckdb-clj. That page also has a walkthrough and snippets for Python and next.jdbc. The builds load into DuckDB v2.0.1 only. The repository is signed: add it once per machine, and DuckDB stores its signing key and accepts only extensions signed with that key from it.
 
 ```sql
-INSTALL clj_query FROM 'https://kimmo.tiuhti.net/duckdb-clj';
-LOAD clj_query;
+SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY IF NOT EXISTS duckdb_clj WITH PREFIX 'https://kimmo.tiuhti.net/duckdb-clj';
+INSTALL clj_query FROM duckdb_clj;
+```
+
+Then, in every session:
+
+```sql
+LOAD clj_query FROM duckdb_clj;
 SET current_dialect = 'clojure';
 (-> (from (range 5) :as r [n]) (where (> n 2)));
 RESET current_dialect;  -- back to SQL
@@ -62,7 +65,7 @@ SQL still works while the dialect is active. Any statement that does not start w
 SELECT region, count(*) AS n FROM orders GROUP BY region;
 ```
 
-`INSTALL` keeps an extension that is already installed. After a new build is published, run `FORCE INSTALL clj_query FROM 'https://kimmo.tiuhti.net/duckdb-clj';` to replace it. `SELECT installed_from FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows where the installed copy came from.
+`INSTALL` keeps an extension that is already installed. After a new build is published, run `FORCE INSTALL clj_query FROM duckdb_clj;` to replace it. The signing key's fingerprint is on the repository page, and `SELECT key_fingerprints FROM duckdb_extension_repositories() WHERE repository_name = 'duckdb_clj'` shows the key DuckDB stored. `SELECT installed_from FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows where the installed copy came from.
 
 Each workflow run also keeps the builds as artifacts named `clj_query-<platform>`.
 
