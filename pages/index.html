@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clj_query for DuckDB</title>
+<style>
+  :root {
+    --bg: #fdfdfc; --fg: #1d1d1b; --muted: #5f5f5a; --code-bg: #f1f0ec; --border: #deddd6; --link: #1f5fb8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --fg: #e8e7e2; --muted: #a3a29b; --code-bg: #22221f; --border: #34342f; --link: #7fb0f5;
+    }
+  }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1rem 4rem; }
+  h1 { font-size: 1.8rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.2rem; margin: 2.25rem 0 .5rem; }
+  p.lead { color: var(--muted); margin-top: 0; }
+  a { color: var(--link); }
+  code, pre { font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  code { background: var(--code-bg); padding: .1em .3em; border-radius: 4px; }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: .8rem 1rem; overflow-x: auto;
+  }
+  pre code { background: none; padding: 0; }
+  .comment { color: var(--muted); }
+  ul.builds { padding-left: 1.2rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>clj_query</h1>
+  <p class="lead">A Clojure-style query language for DuckDB, loaded as an extension. Source and documentation are in
+    <a href="https://github.com/__REPO__">__REPO__</a>.</p>
+
+  <p>This page is a DuckDB extension repository. The builds load into DuckDB v2.0.1 only, on linux_amd64,
+    linux_arm64 and osx_arm64. The extension is not signed, so DuckDB has to start with unsigned extensions allowed.</p>
+
+  <h2>Install and switch to the dialect</h2>
+<pre><code>duckdb -unsigned</code></pre>
+<pre><code>INSTALL clj_query FROM '__URL__';
+LOAD clj_query;
+SET current_dialect = 'clojure';</code></pre>
+  <p><code>RESET current_dialect;</code> switches back to SQL. To update an installed copy to the latest build, run
+    <code>FORCE INSTALL clj_query FROM '__URL__';</code></p>
+
+  <h2>Try it</h2>
+  <p>Create a table while still in SQL. SQL containing commas does not parse while the dialect is active, because the
+    dialect reads commas as whitespace.</p>
+<pre><code>CREATE TABLE orders AS
+  SELECT * FROM (VALUES (1, 'eu', 120), (2, 'us', 80), (3, 'eu', 300), (4, 'apac', 950)) t(id, region, amount);
+SET current_dialect = 'clojure';</code></pre>
+  <p>Queries thread a relation through stages:</p>
+<pre><code>(-&gt; (from orders) (where (&gt; amount 100)) (select id region));
+
+(-&gt; (from orders)
+    (aggregate [region] [total (sum amount) n (count)])
+    (order-by (desc total)));</code></pre>
+  <p><code>defn</code> stores a table macro in the database. A macro whose first parameter is a relation can be used as
+    a stage, and it also works from plain SQL:</p>
+<pre><code>(defn at-least [rel min-amount]
+  (-&gt; (from rel) (where (&gt;= amount min-amount))));
+
+(-&gt; (from orders) (at-least 200) (select id amount));
+
+RESET current_dialect;
+SELECT * FROM at_least('orders', 200);</code></pre>
+
+  <h2>From Python</h2>
+<pre><code>import duckdb
+
+con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
+con.execute("INSTALL clj_query FROM '__URL__'")
+con.execute("LOAD clj_query")
+con.execute("SET current_dialect = 'clojure'")
+con.execute("(-&gt; (from (range 5) :as r [n]) (where (&gt; n 2)))").fetchall()</code></pre>
+
+  <h2>From Clojure with next.jdbc</h2>
+<pre><code>(require '[next.jdbc :as jdbc])
+
+(with-open [conn (jdbc/get-connection {:jdbcUrl "jdbc:duckdb:" :allow_unsigned_extensions "true"})]
+  (jdbc/execute! conn ["INSTALL clj_query FROM '__URL__'"])
+  (jdbc/execute! conn ["LOAD clj_query"])
+  (jdbc/execute! conn ["SET current_dialect = 'clojure'"])
+  (jdbc/execute! conn ["(-&gt; (from (range 5) :as r [n]) (where (&gt; n 2)))"]))</code></pre>
+  <p class="comment">This needs <code>org.duckdb/duckdb_jdbc</code> 2.0.1.0.</p>
+
+  <h2>Builds</h2>
+  <ul class="builds">
+<!-- BUILDS -->
+  </ul>
+</main>
+</body>
+</html>

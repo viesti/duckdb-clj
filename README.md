@@ -24,17 +24,32 @@ The tests run every query through both implementations and compare the results.
 (from (orders-by-region 100));
 ```
 
-## Trying it without building
+## Installing the extension
 
-CI builds the extension for linux_amd64, linux_arm64 and osx_arm64 and publishes the builds as a DuckDB extension repository on GitHub Pages. The builds load into DuckDB v2.0.1 only (the CLI, the Python client or the JDBC driver), and DuckDB needs to allow unsigned extensions:
+CI builds the extension for linux_amd64, linux_arm64 and osx_arm64 and publishes the builds as a DuckDB extension repository at https://viesti.github.io/duckdb-clj. That page also has a walkthrough and snippets for Python and next.jdbc. The builds load into DuckDB v2.0.1 only. The extension is not signed, so start DuckDB with unsigned extensions allowed:
+
+```bash
+duckdb -unsigned
+```
 
 ```sql
--- duckdb -unsigned
 INSTALL clj_query FROM 'https://viesti.github.io/duckdb-clj';
 LOAD clj_query;
 SET current_dialect = 'clojure';
-(-> (from (range 5)) (where (> range 2)));
+(-> (from (range 5) :as r [n]) (where (> n 2)));
+RESET current_dialect;  -- back to SQL
 ```
+
+To try it on data, create a table before switching dialects. SQL that contains commas does not parse while the dialect is active:
+
+```sql
+CREATE TABLE orders AS
+  SELECT * FROM (VALUES (1, 'eu', 120), (2, 'us', 80), (3, 'eu', 300), (4, 'apac', 950)) t(id, region, amount);
+SET current_dialect = 'clojure';
+(-> (from orders) (aggregate [region] [total (sum amount) n (count)]) (order-by (desc total)));
+```
+
+`INSTALL` keeps an extension that is already installed. After a new build is published, run `FORCE INSTALL clj_query FROM 'https://viesti.github.io/duckdb-clj';` to replace it. `SELECT installed_from FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows where the installed copy came from.
 
 Each workflow run also keeps the builds as artifacts named `clj_query-<platform>`.
 
@@ -100,7 +115,7 @@ Queries compose at three levels.
 
 ## Findings
 
-- DuckDB 2.0.1 runs on the PEG parser by default, and `DialectExtension` lets a loadable extension replace the tokenizer, add rules, override terminal matchers and attach transforms. A whole new surface syntax fits in about 1,100 lines of C++. Because the `clojure` dialect prepends `CljStatement` to `Statement`, plain SQL statements such as `RESET current_dialect` still parse while the dialect is active.
+- DuckDB 2.0.1 runs on the PEG parser by default, and `DialectExtension` lets a loadable extension replace the tokenizer, add rules, override terminal matchers and attach transforms. A whole new surface syntax fits in about 1,100 lines of C++. Because the `clojure` dialect prepends `CljStatement` to `Statement`, the SQL grammar stays available while the dialect is active, so `RESET current_dialect` parses. SQL statements still go through the dialect's tokenizer, which drops commas, so most SQL with a comma fails.
 - The PEG transformer works on named rule results. One generic walker collects the named `Clj*` children of each rule, which keeps the transform code independent of how the matcher nests choices, options and repeats.
 - The naive and flattened SQL for the same pipeline produce identical physical plans (`normalization-preserves-plans`): DuckDB's optimizer already pushes filters into scans and joins. Host-side normalization therefore mostly improves readability of the emitted SQL. The flattening emitter is still needed for correctness, because nesting one SELECT per node loses the second alias of a join, so a later stage cannot refer to `c.name`.
 - On DuckDB 2.0, passing a bare identifier as a table-function argument is deprecated, so a stage receives its CTE name as a string.
@@ -109,6 +124,7 @@ Queries compose at three levels.
 ## Limits
 
 - No window functions, `UNION`, `CAST` or DML yet.
+- While the dialect is active, the tokenizer reads commas as whitespace, so SQL statements with commas fail to parse. Statements without commas, such as `RESET current_dialect`, still work.
 - When a built-in stage is malformed, for example `(where)`, the error names the stage rather than the exact missing argument.
 - Autocomplete in the shell does not suggest dialect forms, because the terminal matcher reports no suggestions.
 

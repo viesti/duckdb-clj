@@ -96,6 +96,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           pattern: clj_query-*
@@ -105,14 +107,9 @@ jobs:
       - name: Index page
         run: |
           url="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
-          cat > site/index.html <<EOF
-          <!doctype html><meta charset="utf-8"><title>clj_query extension repository</title>
-          <p>DuckDB extension repository for <a href="https://github.com/${GITHUB_REPOSITORY}">${GITHUB_REPOSITORY}</a>.</p>
-          <pre>duckdb -unsigned
-          INSTALL clj_query FROM '${url}';
-          LOAD clj_query;</pre>
-          <ul>$(cd site && find . -name '*.gz' | sort | sed 's|^\./\(.*\)|<li><a href="\1">\1</a></li>|')</ul>
-          EOF
+          (cd site && find . -name '*.gz' | sort | sed 's|^\./\(.*\)|    <li><a href="\1">\1</a></li>|') > builds.html
+          sed -e '/<!-- BUILDS -->/{r builds.html' -e 'd;}' -e "s|__URL__|$url|g" -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
+            pages/index.html > site/index.html
 
       - uses: actions/upload-pages-artifact@v5
         with:
