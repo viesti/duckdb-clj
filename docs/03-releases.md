@@ -19,16 +19,17 @@ The Makefile derives the extension version from git and passes it to cmake as `C
 | A tagged commit | `v0.2.0` |
 | Three commits after the tag | `v0.2.0-3-g1a2b3c4` |
 | Uncommitted changes (local builds) | `-dirty` suffix |
+| Outside a git checkout | `v0.1.0-unknown` |
 
 CI checks out the repository without tags, so until releases are implemented, CI builds use the first form.
 
-Every push to `main` overwrites the builds at `v2.0.1/<platform>/clj_query.duckdb_extension.gz`. `FORCE INSTALL clj_query FROM duckdb_clj` fetches the newest one. `UPDATE EXTENSIONS` does not work for extensions installed from a named repository in DuckDB v2.0.1, because it only looks in the default extension directory.
+Every push to `main` overwrites the builds at `v2.0.1/<platform>/clj_query.duckdb_extension.gz`. `FORCE INSTALL clj_query FROM duckdb_clj` fetches the newest one, and so does `UPDATE EXTENSIONS`, which compares the installed version with the published one. In DuckDB v2.0.1 the form that names extensions, `UPDATE EXTENSIONS (clj_query)`, looks only in the default extension directory and reports that clj_query is not installed.
 
 ## Planned: tagged releases
 
 Users cannot yet pin a version or go back to an earlier build. DuckDB supports pinning with `INSTALL clj_query FROM duckdb_clj VERSION 'v0.2.0'`, which downloads `<prefix>/clj_query/v0.2.0/v2.0.1/<platform>/clj_query.duckdb_extension.gz` (`ExtensionHelper::ExtensionUrlTemplate` in vendor/duckdb/src/main/extension/extension_install.cpp).
 
-The plan:
+Tagged releases will work as follows.
 
 1. A release is a pushed tag `vX.Y.Z` on a commit on `main`. The build fetches tags, so the stamped version is the tag.
 2. The workflow signs the builds as usual and attaches them to a GitHub Release for the tag.
