@@ -1,5 +1,7 @@
 # duckdb-clj: a Clojure-style query language for DuckDB
 
+[DuckDB](https://duckdb.org/) version 2.0 uses a [PEG](https://en.wikipedia.org/wiki/Parsing_expression_grammar) parser for SQL, and DuckDB allows extending the parser with a custom extension, so one could have a dialect for querying with quite different syntax, but still use DuckDB's functionality. Hearing PEG reminded me of the use of PEG in [Cursive, the Clojure plugin for IntelliJ](https://cursive-ide.com/), which Colin describes in his [Clojure Conj 2015 talk](https://www.youtube.com/watch?v=kt4haSH2xcs&t=1048s). So, this provided me the rationale to try if we could have a Lispy way to ask things from a duckling 🦆
+
 An experiment that follows the plan in the architecture guide ([docs/01-architecture-guide.md](docs/01-architecture-guide.md)). One S-expression query language has two implementations:
 
 - A Clojure host compiler (phases 1 and 2) reads query forms into relational-algebra maps, normalizes them and emits SQL that runs over JDBC.
