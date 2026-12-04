@@ -1,0 +1,59 @@
+# name: test/sql/definitions.test
+# description: def and defn, used from the dialect and from SQL
+# group: [clj_query]
+
+require clj_query
+
+statement ok
+CREATE TABLE customers AS SELECT * FROM (VALUES (1, 'Ada', 'eu'), (2, 'Bob', 'us'), (3, 'Cy', 'apac')) t(id, name, region)
+
+statement ok
+CREATE TABLE orders AS SELECT * FROM (VALUES (10, 1, 120, 'active'), (11, 1, 80, 'active'), (12, 2, 300, 'cancelled'), (13, 2, 950, 'active'), (14, 3, 40, 'active'), (15, 3, 15000, 'active')) t(id, customer_id, amount, status)
+
+statement ok
+SET current_dialect = 'clojure'
+
+statement ok
+(def active-orders
+  (-> (from orders) (where (= status "active"))))
+
+statement ok
+(defn big-spenders [rel min-amount]
+  (-> (from rel) (where (>= amount min-amount))))
+
+statement ok
+(defn orders-by-region [min-amount]
+  (-> (from active-orders :as o)
+      (join (from customers :as c) (= o.customer-id c.id))
+      (big-spenders min-amount)
+      (aggregate [region] [total-sales (sum amount) order-count (count)])
+      (order-by (desc total-sales))))
+
+statement ok
+(defn with-vat [x] (* x 1.24))
+
+query II
+(-> (from active-orders) (big-spenders 900) (select id [gross (with-vat amount)]) (order-by id))
+----
+13	1178.00
+15	18600.00
+
+query III
+(from (orders-by-region 100))
+----
+apac	15000	1
+us	950	1
+eu	120	1
+
+query III
+SELECT * FROM orders_by_region(100)
+----
+apac	15000	1
+us	950	1
+eu	120	1
+
+query II
+SELECT id, with_vat(amount) FROM big_spenders('orders', 900) ORDER BY id
+----
+13	1178.00
+15	18600.00

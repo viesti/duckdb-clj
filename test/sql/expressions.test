@@ -1,0 +1,70 @@
+# name: test/sql/expressions.test
+# description: Expressions, membership, discard and column order
+# group: [clj_query]
+
+require clj_query
+
+statement ok
+CREATE TABLE customers AS SELECT * FROM (VALUES (1, 'Ada', 'eu'), (2, 'Bob', 'us'), (3, 'Cy', 'apac')) t(id, name, region)
+
+statement ok
+CREATE TABLE orders AS SELECT * FROM (VALUES (10, 1, 120, 'active'), (11, 1, 80, 'active'), (12, 2, 300, 'cancelled'), (13, 2, 950, 'active'), (14, 3, 40, 'active'), (15, 3, 15000, 'active')) t(id, customer_id, amount, status)
+
+statement ok
+SET current_dialect = 'clojure'
+
+query II
+(-> (from orders) (where (in status ["active" "pending"]))
+    (select id [size (cond (> amount 1000) "big" (> amount 100) "mid" :else "small")]) (order-by id))
+----
+10	mid
+11	small
+13	mid
+14	small
+15	big
+
+query II
+(-> (from (range 5)) (where (some? range)) (select [sq (* range range) label (str "n" range)]))
+----
+0	n0
+1	n1
+4	n2
+9	n3
+16	n4
+
+query II
+(-> (from customers)
+    (where (and (#{"eu" "us"} region) (not-in id #{2})))
+    (select id name))
+----
+1	Ada
+
+query II
+(-> (from customers) #_(where (= region "eu")) #_ #_ (limit 1) (select region) (select id name) (order-by id))
+----
+1	Ada
+2	Bob
+3	Cy
+
+query I
+(-> (from orders) (where (< 50 amount 1000)) (select id) (order-by id))
+----
+10
+11
+12
+13
+
+query I
+(-> (from customers) (where (ilike name "a%")) (select name))
+----
+Ada
+
+query IIIIIIIIII
+(-> (from (range 1)) (select [a 1 b 2 c 3 d 4 e 5 f 6 g 7 h 8 i 9 j 10]))
+----
+1	2	3	4	5	6	7	8	9	10
+
+statement error
+(-> (from customers) (where (#{"eu" "us"} region id)))
+----
+syntax error at or near "id"

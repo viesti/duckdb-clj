@@ -8,3 +8,6 @@ duckdb_extension_load(clj_query
     EXTENSION_VERSION ${CLJ_QUERY_VERSION}
 )
 duckdb_extension_statically_link(clj_query)
+
+# the tests and examples use json_object and from_json
+duckdb_extension_load(json)

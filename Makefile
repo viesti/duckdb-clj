@@ -19,7 +19,7 @@ $(DUCKDB_DIR):
 
 configure: $(DUCKDB_DIR)
 	cmake -S $(DUCKDB_DIR) -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=Release \
-	  -DDUCKDB_EXTENSION_CONFIGS="$(EXT_CONFIG)" -DBUILD_UNITTESTS=0 \
+	  -DDUCKDB_EXTENSION_CONFIGS="$(EXT_CONFIG)" -DBUILD_UNITTESTS=1 \
 	  -DDUCKDB_CAPABILITIES="loadable_extensions" -DOVERRIDE_GIT_DESCRIBE=$(DUCKDB_VERSION) \
 	  -DCLJ_QUERY_VERSION=$(VERSION)
 
@@ -41,8 +41,10 @@ repo:
 	mkdir -p build/repo/$(DUCKDB_VERSION)/$(PLATFORM)
 	gzip -9 -c $(EXT_FILE) > build/repo/$(DUCKDB_VERSION)/$(PLATFORM)/clj_query.duckdb_extension.gz
 
-test: build
-	clojure -M:test
+# Runs the SQL logic tests in test/sql with DuckDB's test runner, which has the extension linked in
+test: version
+	cmake --build $(BUILD_DIR) -j $(JOBS) --target unittest
+	$(BUILD_DIR)/test/unittest --test-dir . "test/sql/*"
 
 shell: build
 	build/release/duckdb -cmd "SET current_dialect = 'clojure'"

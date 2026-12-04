@@ -1,0 +1,31 @@
+# name: test/sql/lists.test
+# description: map, filter, remove and reduce over lists
+# group: [clj_query]
+
+require clj_query
+
+statement ok
+CREATE TABLE customers AS SELECT * FROM (VALUES (1, 'Ada', 'eu'), (2, 'Bob', 'us'), (3, 'Cy', 'apac')) t(id, name, region)
+
+statement ok
+CREATE TABLE orders AS SELECT * FROM (VALUES (10, 1, 120, 'active'), (11, 1, 80, 'active'), (12, 2, 300, 'cancelled'), (13, 2, 950, 'active'), (14, 3, 40, 'active'), (15, 3, 15000, 'active')) t(id, customer_id, amount, status)
+
+statement ok
+SET current_dialect = 'clojure'
+
+query IIIIIIII
+(-> (from [[1 [{:name "Ada" :role "admin"} {:name "Bob" :role "dev"} {:name "Cy" :role "admin"}] [3 4 5]]]
+       :as t [id members amounts])
+    (select id [admins (len (filter #(= (:role %) "admin") members))
+                names (array-to-string (->> members (map :name) (map upper)) ",")
+                devs (array-to-string (->> members (remove #(= (:role %) "admin")) (map :name)) ",")
+                total (reduce + amounts) total10 (reduce + 10 amounts)
+                squares (reduce (fn [acc x] (+ acc (* x x))) 0 amounts)
+                odd (len (filter #(= 1 (mod % 2)) amounts))]))
+----
+1	2	ADA,BOB,CY	Bob	12	22	50	2
+
+statement error
+(-> (from (range 1)) (select [x (map #(+ % (len (filter #(> % 1) [1 2]))) [1])]))
+----
+#(...) literals cannot be nested

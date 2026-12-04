@@ -1,0 +1,45 @@
+# name: test/sql/window.test
+# description: The window stage
+# group: [clj_query]
+
+require clj_query
+
+statement ok
+CREATE TABLE customers AS SELECT * FROM (VALUES (1, 'Ada', 'eu'), (2, 'Bob', 'us'), (3, 'Cy', 'apac')) t(id, name, region)
+
+statement ok
+CREATE TABLE orders AS SELECT * FROM (VALUES (10, 1, 120, 'active'), (11, 1, 80, 'active'), (12, 2, 300, 'cancelled'), (13, 2, 950, 'active'), (14, 3, 40, 'active'), (15, 3, 15000, 'active')) t(id, customer_id, amount, status)
+
+statement ok
+SET current_dialect = 'clojure'
+
+query IIIIIIII rowsort
+(-> (from orders :as o)
+    (join (from customers :as c) (= o.customer-id c.id))
+    (window [region] [(desc amount)]
+            [rank (rank) running (sum amount) prev (lag amount) delta (- amount (lag amount)) n (count)])
+    (where (<= rank 2))
+    (select region id amount rank running prev delta n))
+----
+apac	14	40	2	15040	15000	-14960	2
+apac	15	15000	1	15000	NULL	NULL	1
+eu	10	120	1	120	NULL	NULL	1
+eu	11	80	2	200	120	-40	2
+us	12	300	2	1250	950	-650	2
+us	13	950	1	950	NULL	NULL	1
+
+query IIIIIII
+(-> (from orders) (where (= status "active"))
+    (window [] [id] [rn (row-number) share (round (/ amount (sum amount)) 2) cnt (count-distinct customer-id)]))
+----
+10	1	120	active	1	1.0	1
+11	1	80	active	2	0.4	1
+13	2	950	active	3	0.83	2
+14	3	40	active	4	0.03	3
+15	3	15000	active	5	0.93	3
+
+query III rowsort
+(-> (from orders) (aggregate [status] [total (sum amount)]) (window [] [(desc total)] [r (rank)]))
+----
+active	16190	1
+cancelled	300	2
