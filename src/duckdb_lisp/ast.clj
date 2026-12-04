@@ -21,6 +21,11 @@
   [source alias]
   {:op :rename :source source :alias alias})
 
+(defn with-columns
+  "Renames the first columns of a `scan`, `table-fn` or `rename` node in order, like SQL's `AS t(a, b)`."
+  [node columns]
+  (cond-> node (seq columns) (assoc :columns (vec columns))))
+
 (defn filter-rel [source pred]
   {:op :filter :source source :pred pred})
 
@@ -85,10 +90,12 @@
    ::name [:or :keyword :symbol :string]
    ::item [:map [:expr [:ref ::expr]] [:as {:optional true} ::name]]
    ::node [:multi {:dispatch :op}
-           [:scan [:map [:op [:= :scan]] [:table ::name] [:alias [:maybe ::name]]]]
+           [:scan [:map [:op [:= :scan]] [:table ::name] [:alias [:maybe ::name]]
+                   [:columns {:optional true} [:vector ::name]]]]
            [:table-fn [:map [:op [:= :table-fn]] [:fn ::name] [:args [:vector [:ref ::expr]]]
-                       [:alias [:maybe ::name]]]]
-           [:rename [:map [:op [:= :rename]] [:source [:ref ::node]] [:alias ::name]]]
+                       [:alias [:maybe ::name]] [:columns {:optional true} [:vector ::name]]]]
+           [:rename [:map [:op [:= :rename]] [:source [:ref ::node]] [:alias ::name]
+                     [:columns {:optional true} [:vector ::name]]]]
            [:filter [:map [:op [:= :filter]] [:source [:ref ::node]] [:pred [:ref ::expr]]]]
            [:project [:map [:op [:= :project]] [:source [:ref ::node]] [:items [:vector [:ref ::item]]]]]
            [:join [:map [:op [:= :join]] [:type [:enum :inner :left :right :full :cross]]

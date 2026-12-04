@@ -58,6 +58,14 @@
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"binding vector"
                         (q (-> (from t) (select {:b (* a 2)}))))))
 
+(deftest renames-columns-with-a-column-list
+  (is (= "SELECT * FROM \"data.csv\" AS \"r\"(\"sensor\", \"read_at\")"
+         (c/sql (q (from "data.csv" :as r [sensor read-at])))))
+  (is (= "SELECT * FROM generate_series(1, 3) AS \"g\"(\"n\")"
+         (c/sql (q (from (generate-series 1 3) :as g [n])))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected \(from source\)"
+                        (c/read-query '(from t [a])))))
+
 (deftest flattens-stages-into-one-select
   (is (= (str "SELECT \"region\", sum(\"amount\") AS \"total\" FROM \"orders\" AS \"o\" "
               "WHERE (\"status\" = 'active') GROUP BY \"region\" ORDER BY \"total\" DESC LIMIT 3")

@@ -15,6 +15,14 @@
 (defn- sql-name [x]
   (str/replace (name x) "-" "_"))
 
+(defn- as-sql
+  "Renders ` AS alias` or ` AS alias(col, ...)` for a node with an `:alias`."
+  ([node] (as-sql node (:alias node)))
+  ([{:keys [columns]} alias]
+   (when alias
+     (str " AS " (ident alias)
+          (when (seq columns) (str "(" (str/join ", " (map ident columns)) ")"))))))
+
 (declare expr)
 
 (defn- infix [op args]
@@ -86,15 +94,14 @@
 
 (defn- sub [node] (str "(" (emit-naive node) ")"))
 
-(defmethod emit-naive :scan [{:keys [table alias]}]
-  (str "SELECT * FROM " (ident table) (when alias (str " AS " (ident alias)))))
+(defmethod emit-naive :scan [{:keys [table] :as node}]
+  (str "SELECT * FROM " (ident table) (as-sql node)))
 
-(defmethod emit-naive :table-fn [{f :fn args :args alias :alias}]
-  (str "SELECT * FROM " (sql-name f) "(" (str/join ", " (map expr args)) ")"
-       (when alias (str " AS " (ident alias)))))
+(defmethod emit-naive :table-fn [{f :fn args :args :as node}]
+  (str "SELECT * FROM " (sql-name f) "(" (str/join ", " (map expr args)) ")" (as-sql node)))
 
-(defmethod emit-naive :rename [{:keys [source alias]}]
-  (str "SELECT * FROM " (sub source) " AS " (ident alias)))
+(defmethod emit-naive :rename [{:keys [source] :as node}]
+  (str "SELECT * FROM " (sub source) (as-sql node)))
 
 (defn- source-alias
   "Keeps a scan's alias visible after wrapping, so qualified references like `o.amount` still resolve."
@@ -189,12 +196,12 @@
   "Builds the SELECT clauses for `node` as a map, merging stages where SQL semantics allow."
   [node]
   (case (:op node)
-    :scan {:from (str (ident (:table node)) (some->> (:alias node) ident (str " AS ")))
+    :scan {:from (str (ident (:table node)) (as-sql node))
            :alias (or (:alias node) (when (keyword? (:table node)) (:table node)))}
     :table-fn {:from (str (sql-name (:fn node)) "(" (str/join ", " (map expr (:args node))) ")"
-                          (some->> (:alias node) ident (str " AS ")))
+                          (as-sql node))
                :alias (:alias node)}
-    :rename {:from (str "(" (render (build (:source node))) ") AS " (ident (:alias node)))
+    :rename {:from (str "(" (render (build (:source node))) ")" (as-sql node))
              :alias (:alias node)}
     :filter (let [sel (build (:source node))
                   sel (if (plain? sel) sel (wrap sel))]

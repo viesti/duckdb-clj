@@ -39,7 +39,11 @@
       (-> (from eu-orders) (aggregate [name] [total (sum amount)])))"
    "(-> (from orders) (where (in status [\"active\" \"pending\"]))
         (select id [size (cond (> amount 1000) \"big\" (> amount 100) \"mid\" :else \"small\")]) (order-by id))"
-   "(-> (from (range 5)) (where (some? range)) (select [sq (* range range) label (str \"n\" range)]))"])
+   "(-> (from (range 5)) (where (some? range)) (select [sq (* range range) label (str \"n\" range)]))"
+   "(-> (from \"examples/readings.csv\" :as r [sensor at celsius])
+        (where (> r.celsius 19)) (aggregate [sensor] [avg-c (avg celsius)]) (order-by sensor))"
+   "(-> (from (generate-series 1 3) :as g [n]) (join (from orders :as o [order-id]) (= g.n (- o.order-id 9)))
+        (select n o.amount))"])
 
 (defn- host [q] (db/execute! *conn* (c/sql (c/read-query (read-string q)))))
 (defn- host-naive [q] (db/execute! *conn* (c/sql-naive (c/read-query (read-string q)))))
