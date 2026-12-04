@@ -1,0 +1,52 @@
+# name: test/sql/types.test
+# description: cast, try-cast and table-function options
+# group: [clj_query]
+
+require clj_query
+
+statement ok
+SET current_dialect = 'clojure'
+
+query II
+(-> (from "examples/prices.csv" :as p [at price])
+    (select at [price (cast (replace price "," ".") :double)])
+    (order-by at))
+----
+2021-01-01 00:59:11	3.094
+2021-01-01 01:59:11	3.019
+2021-01-01 02:59:11	2.974
+2021-01-01 12:59:11	3.24
+
+query III
+(-> (from (range 3)) (select [d (cast range [:decimal 10 2]) s (cast range :string) bad (try-cast "x" :int)]))
+----
+0.00	0	NULL
+1.00	1	NULL
+2.00	2	NULL
+
+query II
+(-> (from (read-csv "examples/prices.csv" {:delim ";" :decimal-separator "," :header true}) :as p [at price])
+    (aggregate [] [n (count) high (max price)]))
+----
+4	3.24
+
+query T
+(-> (from (read-csv "examples/prices.csv" {:decimal-separator ","}) :as p [at price])
+    (select [t (typeof price)]) (limit 1))
+----
+DOUBLE
+
+statement error
+(-> (from (range 1)) (select [x (cast range "int")]))
+----
+A cast type is a keyword such as :double
+
+statement error
+(-> (from (range 1)) (select [x (cast range :nope)]))
+----
+Type with name NOPE does not exist
+
+statement error
+(-> (from (range 1)) (select [x (cast range)]))
+----
+Expected (cast x type)
