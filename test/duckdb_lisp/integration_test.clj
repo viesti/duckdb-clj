@@ -43,7 +43,12 @@
    "(-> (from \"examples/readings.csv\" :as r [sensor at celsius])
         (where (> r.celsius 19)) (aggregate [sensor] [avg-c (avg celsius)]) (order-by sensor))"
    "(-> (from (generate-series 1 3) :as g [n]) (join (from orders :as o [order-id]) (= g.n (- o.order-id 9)))
-        (select n o.amount))"])
+        (select n o.amount))"
+   "(-> (from [[1 \"eu\" 120] [2 \"us\" 80] [3 \"eu\" 300]] :as o [id region amount])
+        (aggregate [region] [total (sum amount)]))"
+   "(-> (from [[10 \"gold\"] [11 \"silver\"]] :as t [order-id tier]) (join (from orders :as o) (= t.order-id o.id))
+        (select tier o.amount))"
+   "(from [[1 \"a\" true] [2 \"b\" nil]] :as t [id])"])
 
 (defn- host [q] (db/execute! *conn* (c/sql (c/read-query (read-string q)))))
 (defn- host-naive [q] (db/execute! *conn* (c/sql-naive (c/read-query (read-string q)))))

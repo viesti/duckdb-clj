@@ -40,12 +40,18 @@ SET current_dialect = 'clojure';
 RESET current_dialect;  -- back to SQL
 ```
 
+To try it on data, write rows inline and name their columns. `def` stores the query as a view:
+
+```clojure
+(def orders
+  (from [[1 "eu" 120] [2 "us" 80] [3 "eu" 300] [4 "apac" 950]] :as o [id region amount]));
+(-> (from orders) (aggregate [region] [total (sum amount) n (count)]) (order-by (desc total)));
+```
+
 SQL still works while the dialect is active. Any statement that does not start with `(` is read as SQL, so the two can be mixed:
 
 ```sql
-CREATE TABLE orders AS
-  SELECT * FROM (VALUES (1, 'eu', 120), (2, 'us', 80), (3, 'eu', 300), (4, 'apac', 950)) t(id, region, amount);
-(-> (from orders) (aggregate [region] [total (sum amount) n (count)]) (order-by (desc total)));
+SELECT region, count(*) AS n FROM orders GROUP BY region;
 ```
 
 `INSTALL` keeps an extension that is already installed. After a new build is published, run `FORCE INSTALL clj_query FROM 'https://viesti.github.io/duckdb-clj';` to replace it. `SELECT installed_from FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows where the installed copy came from.
@@ -75,6 +81,7 @@ RESET current_dialect;
 | Form | Meaning |
 | --- | --- |
 | `(from t)`, `(from t :as a)`, `(from t :as a [col ...])` | Reads a table, view, CTE, file (`(from "x.parquet")`) or table function (`(from (range 10))`). A column list renames the first columns in order. |
+| `(from [[1 "a"] [2 "b"]] :as t [id name])` | Reads inline rows (SQL's `VALUES`). Without a column list the columns are `col0`, `col1`, .... |
 | `(-> rel stage...)` | Threads a relation through stages. |
 | `(where p)` | Filters rows. |
 | `(select e... [name e ...])` | Projects. A binding vector, as in `let`, names its expressions in order. |
@@ -154,6 +161,16 @@ examples/readings.csv has no header row, so DuckDB names its columns `column0`, 
 ```
 
 The same works for table functions, whose output columns are often named after the function: `(from (generate-series 1 3) :as g [n])`.
+
+### Inline data
+
+A vector of row vectors is a source of its own, like SQL's `VALUES`. Here a small lookup table is joined with `orders`:
+
+```clojure
+(-> (from [[10 "gold"] [12 "silver"]] :as t [order-id tier])
+    (join (from orders :as o) (= t.order-id o.id))
+    (select o.id tier o.amount));
+```
 
 ### Comparing rows with a total
 

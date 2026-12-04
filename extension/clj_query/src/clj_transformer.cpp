@@ -1,5 +1,6 @@
 #include "clj_transformer.hpp"
 
+
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/macro_function.hpp"
@@ -20,6 +21,7 @@
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
@@ -489,6 +491,19 @@ unique_ptr<TableRef> CljTransformer::TransformSource(ParseResult &parse_result) 
 		ref->function = TransformCall(node);
 		return std::move(ref);
 	}
+	if (node.Name() == "CljRows") {
+		auto ref = make_uniq<ExpressionListRef>();
+		ref->alias = Identifier("valueslist");
+		for (auto &row : Args(node)) {
+			ref->values.push_back(TransformVector(row.get()));
+			auto width = ref->values[0].size();
+			if (ref->values.back().size() != width) {
+				throw ParserException("Inline rows must all have %d values, found a row with %d", width,
+				                      ref->values.back().size());
+			}
+		}
+		return std::move(ref);
+	}
 	throw ParserException("Cannot read from a %s form", node.Name());
 }
 
@@ -505,8 +520,18 @@ CljRel CljTransformer::TransformRelation(ParseResult &parse_result) {
 			ref->alias = Identifier(rel.alias);
 			if (as.size() > 1) {
 				// `:as t [a b]` renames the first columns in order, like SQL's `AS t(a, b)`
+				auto &names = ref->type == TableReferenceType::EXPRESSION_LIST
+				                  ? ref->Cast<ExpressionListRef>().expected_names
+				                  : ref->column_name_alias;
 				for (auto &column : Args(as[1].get())) {
-					ref->column_name_alias.emplace_back(SqlName(AtomText(column.get())));
+					names.emplace_back(SqlName(AtomText(column.get())));
+				}
+				if (ref->type == TableReferenceType::EXPRESSION_LIST) {
+					// a VALUES list needs every name; unnamed columns keep DuckDB's default `colN`
+					auto width = ref->Cast<ExpressionListRef>().values[0].size();
+					for (idx_t i = names.size(); i < width; i++) {
+						names.emplace_back("col" + to_string(i));
+					}
 				}
 			}
 		} else if (ref->type == TableReferenceType::BASE_TABLE) {

@@ -100,6 +100,13 @@
 (defmethod emit-naive :table-fn [{f :fn args :args :as node}]
   (str "SELECT * FROM " (sql-name f) "(" (str/join ", " (map expr args)) ")" (as-sql node)))
 
+(defn- values-sql [{:keys [rows] :as node}]
+  (str "(VALUES " (str/join ", " (for [row rows] (str "(" (str/join ", " (map expr row)) ")"))) ")"
+       (as-sql node)))
+
+(defmethod emit-naive :values [node]
+  (str "SELECT * FROM " (values-sql node)))
+
 (defmethod emit-naive :rename [{:keys [source] :as node}]
   (str "SELECT * FROM " (sub source) (as-sql node)))
 
@@ -107,7 +114,7 @@
   "Keeps a scan's alias visible after wrapping, so qualified references like `o.amount` still resolve."
   [node]
   (case (:op node)
-    (:scan :table-fn :rename) (:alias node)
+    (:scan :table-fn :values :rename) (:alias node)
     (:filter :order :limit :distinct) (source-alias (:source node))
     nil))
 
@@ -201,6 +208,7 @@
     :table-fn {:from (str (sql-name (:fn node)) "(" (str/join ", " (map expr (:args node))) ")"
                           (as-sql node))
                :alias (:alias node)}
+    :values {:from (values-sql node) :alias (:alias node)}
     :rename {:from (str "(" (render (build (:source node))) ")" (as-sql node))
              :alias (:alias node)}
     :filter (let [sel (build (:source node))
