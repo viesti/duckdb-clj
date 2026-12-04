@@ -53,7 +53,19 @@
         #_(where (= region \"eu\"))
         (where (and (#{\"eu\" \"us\"} region) (not-in id #{2})))
         #_ #_ (limit 1) (select region)
-        (select id name))"])
+        (select id name))"
+   "(-> (from [[1 {:name \"Ada\" :tags [\"admin\" \"ops\"] :address {:city \"Oulu\"}}]] :as u [id profile])
+        (select id [name (:name profile) city (get-in profile [:address :city])
+                    first-tag (get-in profile [:tags 0]) city2 (-> profile :address :city)]))"
+   "(-> (from [[1 (map [\"plan\"] [\"pro\"])] [2 (map [\"seats\"] [\"3\"])]] :as u [id settings])
+        (select id [plan (get settings \"plan\" \"free\")]))"
+   "(-> (from [[1 (json-object \"plan\" \"pro\" \"seats\" 5 \"owner\" (json-object \"email\" \"a@x.io\"))]] :as t [id doc])
+        (select id [acct (from-json doc {:plan :string :seats :int :owner {:email :string}})
+                    email (get-in doc [\"owner\" \"email\"])])
+        (select [plan (:plan acct) seats (+ (:seats acct) 1) owner (-> acct :owner :email)]))"
+   "(-> (from (range 3))
+        (select [n (len [range (+ range 1) 7]) k (:a-b {:a-b range \"c d\" [1 2]}) second (get [10 20 30] 1)
+                 th (-> range (* 2) (+ 1)) tl (->> 2 (- 10))]))"])
 
 (defn- host [q] (db/execute! *conn* (c/sql (c/read-query (read-string q)))))
 (defn- host-naive [q] (db/execute! *conn* (c/sql-naive (c/read-query (read-string q)))))

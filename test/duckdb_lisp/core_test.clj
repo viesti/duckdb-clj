@@ -82,6 +82,18 @@
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one value"
                         (c/read-query '(-> (from t) (where (#{1} a b)))))))
 
+(deftest reads-nested-data-and-accessors
+  (is (= (str "SELECT [1, 2] AS \"l\", {'a_b': 1, 'c d': 'x'} AS \"s\", ((\"p\")['address'])['city'] AS \"city\", "
+              "(\"p\")[1] AS \"first\", coalesce((\"m\")['k'], 0) AS \"k\", ((2 * 3) + 1) AS \"n\" FROM \"t\"")
+         (c/sql (q (-> (from t) (select [l [1 2] s {:a-b 1 "c d" "x"} city (-> p :address :city)
+                                          first (get p 0) k (get m "k" 0) n (-> 2 (* 3) (+ 1))]))))))
+  (is (= "SELECT from_json(\"doc\", '{\"id\":\"INTEGER\",\"tags\":[\"VARCHAR\"]}') FROM \"t\""
+         (c/sql (q (-> (from t) (select (from-json doc {:id :int :tags [:string]})))))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"only allowed as a membership test"
+                        (c/read-query '(-> (from t) (select [s #{1}])))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one field of one value"
+                        (c/read-query '(-> (from t) (select (:a x y)))))))
+
 (deftest flattens-stages-into-one-select
   (is (= (str "SELECT \"region\", sum(\"amount\") AS \"total\" FROM \"orders\" AS \"o\" "
               "WHERE (\"status\" = 'active') GROUP BY \"region\" ORDER BY \"total\" DESC LIMIT 3")

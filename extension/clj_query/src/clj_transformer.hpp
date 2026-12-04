@@ -59,8 +59,17 @@ public:
 private:
 	unique_ptr<ParsedExpression> TransformAtom(const string &text);
 	unique_ptr<ParsedExpression> TransformCall(ParseResult &parse_result);
+	//! Transforms a call given as its head followed by its argument forms.
+	unique_ptr<ParsedExpression> TransformForms(vector<reference<ParseResult>> forms);
+	unique_ptr<ParsedExpression> TransformThread(vector<reference<ParseResult>> &forms, bool last);
+	//! Returns an atom that transforms to `expr`, so an already-built expression can fill an argument slot.
+	ParseResult &Placeholder(unique_ptr<ParsedExpression> expr);
+	unique_ptr<ParsedExpression> TransformKey(ParseResult &parse_result);
+	unique_ptr<ParsedExpression> TransformMap(ParseResult &parse_result);
 
 	unordered_set<string> table_params;
+	vector<unique_ptr<ParseResult>> placeholder_nodes;
+	vector<unique_ptr<ParsedExpression>> placeholder_exprs;
 };
 
 } // namespace duckdb

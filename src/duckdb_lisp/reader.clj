@@ -21,6 +21,42 @@
 ;; Parameters of the table macro being read; `(from param)` reads the relation passed in.
 (def ^:dynamic *table-params* #{})
 
+(declare read-expr read-tuple)
+
+(defn- field-name
+  "Names a struct field or JSON key: keywords follow the kebab-to-snake rule of columns, strings stay as written."
+  [k]
+  (cond (keyword? k) (str/replace (name k) "-" "_")
+        (string? k) k
+        :else (throw (ex-info (str "Map keys must be keywords or strings, found " (pr-str k)) {:key k}))))
+
+(defn- read-key [k]
+  (cond (keyword? k) (field-name k)
+        ;; Clojure counts positions from 0 and DuckDB lists from 1
+        (int? k) (inc k)
+        :else (read-expr k)))
+
+(defn- thread [[op x & steps]]
+  (reduce (fn [acc step]
+            (cond (not (seq? step)) (list step acc)
+                  (= '-> op) (apply list (first step) acc (rest step))
+                  :else (apply list (concat step [acc]))))
+          x steps))
+
+(def ^:private json-types
+  {:int "INTEGER" :integer "INTEGER" :long "BIGINT" :bigint "BIGINT" :double "DOUBLE" :float "DOUBLE"
+   :string "VARCHAR" :varchar "VARCHAR" :text "VARCHAR" :bool "BOOLEAN" :boolean "BOOLEAN"
+   :date "DATE" :timestamp "TIMESTAMP" :json "JSON"})
+
+(defn- json-shape
+  "Renders a from-json shape such as `{:a :int :tags [:varchar]}` as the JSON structure DuckDB's from_json takes."
+  [shape]
+  (cond (keyword? shape) (str "\"" (get json-types shape (str/upper-case (name shape))) "\"")
+        (vector? shape) (str "[" (json-shape (first shape)) "]")
+        (map? shape) (str "{" (str/join "," (for [[k v] shape] (str "\"" (field-name k) "\":" (json-shape v)))) "}")
+        :else (throw (ex-info (str "A from-json shape is a type keyword, a vector or a map, found " (pr-str shape))
+                              {:shape shape}))))
+
 (defn read-expr [form]
   (cond
     (and (symbol? form) (contains? *env* form)) (*env* form)
@@ -30,16 +66,38 @@
     (= :else form) :else
     (or (symbol? form) (keyword? form)) (column form)
     (or (string? form) (number? form) (boolean? form) (nil? form)) form
-    (vector? form) (into [:tuple] (map read-expr form))
-    ;; sets are unordered; sorting keeps the emitted IN list stable
-    (set? form) (into [:tuple] (map read-expr (sort-by pr-str form)))
+    (vector? form) (into [:list] (map read-expr form))
+    (map? form) (into [:struct] (mapcat (fn [[k v]] [(field-name k) (read-expr v)]) form))
+    (set? form) (throw (ex-info "A set #{...} is only allowed as a membership test: (#{...} x) or (in x #{...})"
+                                {:form form}))
     (and (seq? form) (set? (first form)))
     (do (when-not (= 2 (count form))
           (throw (ex-info "A set tests membership of one value: (#{...} x)" {:form form})))
-        [:in (read-expr (second form)) (read-expr (first form))])
+        [:in (read-expr (second form)) (read-tuple (first form))])
+    (and (seq? form) ('#{in not-in} (first form)))
+    (let [[op x coll] form] [(keyword (name op)) (read-expr x) (read-tuple coll)])
+    (and (seq? form) ('#{-> ->>} (first form))) (read-expr (thread form))
+    (and (seq? form) (keyword? (first form)))
+    (let [[k x & more] form]
+      (when (or (nil? x) (seq more))
+        (throw (ex-info (str "(" k " x) reads one field of one value") {:form form})))
+      [:get (read-expr x) (read-key k)])
+    (and (seq? form) ('#{get get-in} (first form)))
+    (let [[op x k default] form
+          value (if (= 'get op)
+                  [:get (read-expr x) (read-key k)]
+                  (reduce (fn [acc k] [:get acc (read-key k)]) (read-expr x) k))]
+      (if (= 4 (count form)) [:coalesce value (read-expr default)] value))
+    (and (seq? form) (= 'from-json (first form)))
+    [:from_json (read-expr (second form)) (json-shape (nth form 2))]
     (seq? form) (let [[op & args] form]
                   (into [(keyword (str op))] (map read-expr args)))
     :else (throw (ex-info (str "Cannot read expression: " (pr-str form)) {:form form}))))
+
+(defn- read-tuple
+  "Reads the list of `in`: a vector, or a set sorted so the emitted SQL is stable."
+  [coll]
+  (into [:tuple] (map read-expr (if (set? coll) (sort-by pr-str coll) coll))))
 
 (defn- read-bindings
   "Reads a `[name expr ...]` binding vector into named projection items, keeping source order."

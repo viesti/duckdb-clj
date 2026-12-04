@@ -102,6 +102,18 @@ RESET current_dialect;
 | `(defn name [params] rel-or-expr)` | Creates a table macro or a scalar macro. |
 | `(explain rel)` | Shows DuckDB's plan. |
 
+Vectors and maps in expressions build DuckDB lists and structs: `[1 2 3]` and `{:name "Ada" :tags ["a" "b"]}`. Fields are read Clojure's way, and the same forms work on structs, maps and JSON:
+
+| Form | Meaning |
+| --- | --- |
+| `(:city address)` | Reads one field (`address['city']`). |
+| `(get x k)`, `(get x k default)` | Reads a key or a list position. The default applies when the value is NULL, so it suits maps and JSON (a struct field that does not exist is a bind error). |
+| `(get-in x [:user :address :city])` | Follows a path. Positions count from 0, as in Clojure. |
+| `(-> x :user :address :city)`, `(->> x (f a))` | Threads a value through fields and calls inside an expression, as in Clojure. |
+| `(from-json doc {:plan :string :seats :int :tags [:string]})` | Converts JSON into a typed struct, so fields come back as `VARCHAR`, `INTEGER` and so on instead of JSON. |
+
+Keyword keys follow the same kebab-to-snake rule as column names (`:total-sales` reads `total_sales`), and string keys are used as written (`(get doc "user-id")`).
+
 Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Clojure's. The language also has `and`, `or`, `not`, `nil?`, `some?`, `(in x [...])` (a set `#{...}` works too, and `(#{"eu" "us"} region)` tests membership as in Clojure), arithmetic, `like`, `ilike`, `if`, `cond` (with `:else`), `str`, `(count)` and `count-distinct`. Any other head becomes a DuckDB function call. Names are kebab-case: `total-sales`, `:total-sales` and `o.customer-id` refer to `total_sales` and `o.customer_id`. A single `;` ends a statement, `;;` starts a comment, and `#_` drops the form after it, so `#_(where ...)` switches off one stage of a pipeline. Clojure reads a lone `;` as a comment, so the same `.cljq` file also loads on the host.
 
 ## Layout
@@ -139,6 +151,8 @@ Queries compose at three levels.
 
 - No window functions, `UNION`, `CAST` or DML yet.
 - The DuckDB shell skips a line that starts with `#` at the start of a statement before the parser sees it, so a statement that opens with `#_` must be indented there. `duckdb -c`, JDBC and the Python client are not affected, and neither is `#_` inside a form.
+- A field read from JSON is still JSON (`"pro"` with quotes), so it does not compare with a plain string. Convert with `from-json` first. Positions in JSON arrays count from 0 in DuckDB, so an integer key on raw JSON is one off; `from-json` turns JSON arrays into lists, where integer keys count correctly.
+- On the host, maps with more than 8 keys do not keep their order, so struct literals with more fields can get a different field order there than in the native dialect.
 - A SQL statement that starts with `(`, such as `(SELECT 1) UNION (SELECT 2)`, is read as a Clojure form while the dialect is active.
 - When a built-in stage is malformed, for example `(where)`, the error names the stage rather than the exact missing argument.
 - Autocomplete in the shell does not suggest dialect forms, because the terminal matcher reports no suggestions.
@@ -179,6 +193,22 @@ A vector of row vectors is a source of its own, like SQL's `VALUES`. Here a smal
 (-> (from [[10 "gold"] [12 "silver"]] :as t [order-id tier])
     (join (from orders :as o) (= t.order-id o.id))
     (select o.id tier o.amount));
+```
+
+### JSON
+
+`from-json` describes the shape of a JSON document as EDN and gives back a typed struct. Keyword accessors then read typed fields:
+
+```clojure
+(def events
+  (from [[1 (json-object "type" "signup" "user" (json-object "email" "ada@x.io" "plan" "pro"))]
+         [2 (json-object "type" "upgrade" "user" (json-object "email" "bob@x.io" "plan" "team"))]]
+        :as e [id payload]));
+
+(-> (from events)
+    (select id [event (from-json payload {:type :string :user {:email :string :plan :string}})])
+    (where (#{"pro" "team"} (-> event :user :plan)))
+    (select id [kind (:type event) email (get-in event [:user :email])]));
 ```
 
 ### Comparing rows with a total

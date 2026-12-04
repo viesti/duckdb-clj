@@ -216,7 +216,17 @@ static bool IsNumberText(const string &text) {
 	return text.size() > idx_t(start) && StringUtil::CharacterIsDigit(text[start]);
 }
 
+//! Starts the text of atoms made by `Placeholder`; the tokenizer never produces it.
+static const char PLACEHOLDER_PREFIX = '\x01';
+
 unique_ptr<ParsedExpression> CljTransformer::TransformAtom(const string &text) {
+	if (text[0] == PLACEHOLDER_PREFIX) {
+		auto &expr = placeholder_exprs[std::stoull(text.substr(1))];
+		if (!expr) {
+			throw InternalException("Placeholder %s was used twice", text.substr(1));
+		}
+		return std::move(expr);
+	}
 	if (text[0] == '"' || text[0] == '\'') {
 		return ConstantExpression::String(UnescapeString(text));
 	}
@@ -312,9 +322,134 @@ static optional<ExpressionType> ComparisonType(const string &head) {
 	return std::nullopt;
 }
 
-unique_ptr<ParsedExpression> CljTransformer::TransformCall(ParseResult &parse_result) {
+ParseResult &CljTransformer::Placeholder(unique_ptr<ParsedExpression> expr) {
+	auto text = string(1, PLACEHOLDER_PREFIX) + to_string(placeholder_exprs.size());
+	placeholder_exprs.push_back(std::move(expr));
+	placeholder_nodes.push_back(make_uniq<TokenParseResult>(text, optional_idx(), optional_idx()));
+	return *placeholder_nodes.back();
+}
+
+static unique_ptr<ParsedExpression> Subscript(unique_ptr<ParsedExpression> base, unique_ptr<ParsedExpression> key) {
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(std::move(base));
+	children.push_back(std::move(key));
+	return make_uniq<OperatorExpression>(ExpressionType::ARRAY_EXTRACT, std::move(children));
+}
+
+static bool IsIntegerText(const string &text) {
+	idx_t start = !text.empty() && text[0] == '-' ? 1 : 0;
+	if (start >= text.size()) {
+		return false;
+	}
+	for (idx_t i = start; i < text.size(); i++) {
+		if (!StringUtil::CharacterIsDigit(text[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+unique_ptr<ParsedExpression> CljTransformer::TransformKey(ParseResult &parse_result) {
+	auto text = AtomTextOrEmpty(parse_result);
+	if (!text.empty() && text[0] == ':') {
+		return ConstantExpression::String(SqlName(text));
+	}
+	if (IsIntegerText(text)) {
+		// Clojure counts positions from 0 and DuckDB lists from 1
+		return ConstantExpression::Integer(std::stoll(text) + 1);
+	}
+	return TransformExpression(parse_result);
+}
+
+unique_ptr<ParsedExpression> CljTransformer::TransformMap(ParseResult &parse_result) {
 	auto forms = Args(parse_result);
-	auto head = StringUtil::Lower(AtomText(forms[0].get()));
+	if (forms.size() % 2 != 0) {
+		throw ParserException("A map {...} needs a value for every key");
+	}
+	vector<FunctionArgument> fields;
+	for (idx_t i = 0; i < forms.size(); i += 2) {
+		auto key = AtomTextOrEmpty(forms[i].get());
+		string name;
+		if (!key.empty() && key[0] == ':') {
+			name = SqlName(key);
+		} else if (!key.empty() && (key[0] == '"' || key[0] == '\'')) {
+			name = UnescapeString(key);
+		} else {
+			throw ParserException("Map keys must be keywords or strings, found %s", key.empty() ? "a form" : key);
+		}
+		fields.emplace_back(Identifier(name), TransformExpression(forms[i + 1].get()));
+	}
+	return make_uniq<FunctionExpression>(Identifier("struct_pack"), std::move(fields));
+}
+
+//! Renders a from-json shape such as `{:a :int :tags [:varchar]}` as the JSON structure DuckDB's from_json takes.
+static string JsonShape(ParseResult &parse_result) {
+	auto &node = CljTransformer::Unwrap(parse_result);
+	if (node.type == ParseResultType::TOKEN) {
+		auto text = node.Cast<TokenParseResult>().text;
+		if (text.empty() || text[0] != ':') {
+			throw ParserException("A from-json type is a keyword such as :int or :varchar, found %s", text);
+		}
+		static const unordered_map<string, string> TYPES {
+		    {"int", "INTEGER"},     {"integer", "INTEGER"}, {"long", "BIGINT"},     {"bigint", "BIGINT"},
+		    {"double", "DOUBLE"},   {"float", "DOUBLE"},    {"string", "VARCHAR"},  {"varchar", "VARCHAR"},
+		    {"text", "VARCHAR"},    {"bool", "BOOLEAN"},    {"boolean", "BOOLEAN"}, {"date", "DATE"},
+		    {"timestamp", "TIMESTAMP"}, {"json", "JSON"}};
+		auto name = StringUtil::Lower(text.substr(1));
+		auto entry = TYPES.find(name);
+		return "\"" + (entry == TYPES.end() ? StringUtil::Upper(name) : entry->second) + "\"";
+	}
+	auto forms = CljTransformer::Args(node);
+	if (node.Name() == "CljVec") {
+		if (forms.size() != 1) {
+			throw ParserException("A from-json list type has one element type, as in [:int]");
+		}
+		return "[" + JsonShape(forms[0].get()) + "]";
+	}
+	if (node.Name() == "CljMap") {
+		if (forms.size() % 2 != 0) {
+			throw ParserException("A from-json map needs a type for every key");
+		}
+		string result = "{";
+		for (idx_t i = 0; i < forms.size(); i += 2) {
+			auto key = AtomTextOrEmpty(forms[i].get());
+			auto name = !key.empty() && key[0] == ':' ? CljTransformer::SqlName(key) : UnescapeString(key);
+			result += (i > 0 ? ",\"" : "\"") + name + "\":" + JsonShape(forms[i + 1].get());
+		}
+		return result + "}";
+	}
+	throw ParserException("A from-json shape is a type keyword, a vector or a map");
+}
+
+unique_ptr<ParsedExpression> CljTransformer::TransformThread(vector<reference<ParseResult>> &forms, bool last) {
+	if (forms.size() < 2) {
+		throw ParserException("(%s x forms...) needs a value to thread", last ? "->>" : "->");
+	}
+	auto result = TransformExpression(forms[1].get());
+	for (idx_t i = 2; i < forms.size(); i++) {
+		auto &step = Unwrap(forms[i].get());
+		auto &value = Placeholder(std::move(result));
+		vector<reference<ParseResult>> step_forms;
+		if (step.type == ParseResultType::TOKEN) {
+			step_forms = {step, value};
+		} else if (step.Name() == "CljCall") {
+			step_forms = Args(step);
+			step_forms.insert(last ? step_forms.end() : step_forms.begin() + 1, value);
+		} else {
+			throw ParserException("A threading step is a symbol, a keyword or a call, found %s", step.Name());
+		}
+		result = TransformForms(std::move(step_forms));
+	}
+	return result;
+}
+
+unique_ptr<ParsedExpression> CljTransformer::TransformCall(ParseResult &parse_result) {
+	return TransformForms(Args(parse_result));
+}
+
+unique_ptr<ParsedExpression> CljTransformer::TransformForms(vector<reference<ParseResult>> forms) {
+	auto raw_head = AtomText(forms[0].get());
+	auto head = StringUtil::Lower(raw_head);
 	auto arg_count = forms.size() - 1;
 	auto transform_args = [&](idx_t from) {
 		vector<unique_ptr<ParsedExpression>> result;
@@ -324,6 +459,49 @@ unique_ptr<ParsedExpression> CljTransformer::TransformCall(ParseResult &parse_re
 		return result;
 	};
 
+	if (head == "->" || head == "->>") {
+		return TransformThread(forms, head == "->>");
+	}
+	if (raw_head[0] == ':') {
+		// a keyword called on a struct, map or JSON value reads that field
+		if (arg_count != 1) {
+			throw ParserException("(%s x) reads one field of one value", raw_head);
+		}
+		return Subscript(TransformExpression(forms[1].get()), TransformKey(forms[0].get()));
+	}
+	if (head == "get" || head == "get-in") {
+		if (arg_count < 2 || arg_count > 3) {
+			throw ParserException("Expected (%s x key) or (%s x key default)", head, head);
+		}
+		auto result = TransformExpression(forms[1].get());
+		if (head == "get") {
+			result = Subscript(std::move(result), TransformKey(forms[2].get()));
+		} else {
+			auto &path = Unwrap(forms[2].get());
+			if (path.Name() != "CljVec") {
+				throw ParserException("get-in takes its path as a vector, as in (get-in x [:a :b])");
+			}
+			for (auto &key : Args(path)) {
+				result = Subscript(std::move(result), TransformKey(key.get()));
+			}
+		}
+		if (arg_count == 3) {
+			vector<unique_ptr<ParsedExpression>> children;
+			children.push_back(std::move(result));
+			children.push_back(TransformExpression(forms[3].get()));
+			return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE, std::move(children));
+		}
+		return result;
+	}
+	if (head == "from-json") {
+		if (arg_count != 2) {
+			throw ParserException("Expected (from-json x shape), as in (from-json payload {:id :int})");
+		}
+		vector<unique_ptr<ParsedExpression>> children;
+		children.push_back(TransformExpression(forms[1].get()));
+		children.push_back(ConstantExpression::String(JsonShape(forms[2].get())));
+		return make_uniq<FunctionExpression>(Identifier("from_json"), std::move(children));
+	}
 	auto comparison = ComparisonType(head);
 	if (comparison) {
 		if (arg_count < 2) {
@@ -419,7 +597,10 @@ unique_ptr<ParsedExpression> CljTransformer::TransformExpression(ParseResult &pa
 		return make_uniq<OperatorExpression>(ExpressionType::COMPARE_IN, std::move(children));
 	}
 	if (node.Name() == "CljVec") {
-		throw ParserException("A vector [...] is only allowed as the list of (in x [...])");
+		return make_uniq<FunctionExpression>(Identifier("list_value"), TransformVector(node));
+	}
+	if (node.Name() == "CljMap") {
+		return TransformMap(node);
 	}
 	if (node.Name() == "CljSet") {
 		throw ParserException("A set #{...} is only allowed as a membership test: (#{...} x) or (in x #{...})");
