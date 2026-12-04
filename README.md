@@ -94,13 +94,38 @@ RESET current_dialect;
 | `(where p)` | Filters rows. |
 | `(select e... [name e ...])` | Projects. A binding vector, as in `let`, names its expressions in order. |
 | `(aggregate [keys...] [name agg ...])` | Groups by the keys and computes the named aggregates. |
+| `(window [keys...] [order...] [name f ...])` | Adds window functions computed over partitions of `keys` sorted by `order`, keeping every row. A `where` after it filters on the results. |
 | `(order-by e (desc e) (asc e))`, `(limit n [offset])`, `(distinct)` | Sorts, slices and deduplicates. |
 | `(join rel on)`, `left-join`, `right-join`, `full-join`, `(cross-join rel)` | Joins the threaded relation with `rel`. |
 | `(let [name rel ...] body)` | Binds common table expressions. |
 | `(f args...)` as a stage | Calls the table macro `f` with the threaded relation as its first argument. |
 | `(def name rel)` | Creates or replaces a view. |
 | `(defn name [params] rel-or-expr)` | Creates a table macro or a scalar macro. |
+| `(defmacro name [params] form)` | Defines a syntax macro: later forms are rewritten with the template before they are read. |
 | `(explain rel)` | Shows DuckDB's plan. |
+
+Vectors and maps in expressions build DuckDB lists and structs: `[1 2 3]` and `{:name "Ada" :tags ["a" "b"]}`. Fields are read Clojure's way, and the same forms work on structs, maps and JSON:
+
+| Form | Meaning |
+| --- | --- |
+| `(:city address)` | Reads one field (`address['city']`). |
+| `(get x k)`, `(get x k default)` | Reads a key or a list position. The default applies when the value is NULL, so it suits maps and JSON (a struct field that does not exist is a bind error). |
+| `(get-in x [:user :address :city])` | Follows a path. Positions count from 0, as in Clojure. |
+| `(-> x :user :address :city)`, `(->> x (f a))` | Threads a value through fields and calls inside an expression, as in Clojure. |
+| `(from-json doc {:plan :string :seats :int :tags [:string]})` | Converts JSON into a typed struct, so fields come back as `VARCHAR`, `INTEGER` and so on instead of JSON. |
+
+Lists take Clojure's sequence functions. Their function argument is `#(...)` (with `%`, `%1`, `%2`), `(fn [x] ...)`, a keyword such as `:name`, or a function name such as `upper` or `+`:
+
+| Form | Meaning |
+| --- | --- |
+| `(map f xs)` | `list_transform`, as in `(map :name members)`. |
+| `(filter f xs)`, `(remove f xs)` | `list_filter`, keeping or dropping the elements `f` is true for. |
+| `(reduce f xs)`, `(reduce f init xs)` | `list_reduce`, as in `(reduce + amounts)`. |
+| `(zipmap ks vs)` | Builds a DuckDB `MAP` from a list of keys and a list of values. |
+
+`->>` threads a list through them: `(->> members (filter #(= (:role %) "admin")) (map :name))`. Inside `#(...)`, `%` names the parameter rather than modulo; use `mod` there. `#(...)` literals cannot be nested, as in Clojure.
+
+Keyword keys follow the same kebab-to-snake rule as column names (`:total-sales` reads `total_sales`), and string keys are used as written (`(get doc "user-id")`).
 
 Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Clojure's. The language also has `and`, `or`, `not`, `nil?`, `some?`, `(in x [...])` (a set `#{...}` works too, and `(#{"eu" "us"} region)` tests membership as in Clojure), arithmetic, `like`, `ilike`, `if`, `cond` (with `:else`), `str`, `(count)` and `count-distinct`. Any other head becomes a DuckDB function call. Names are kebab-case: `total-sales`, `:total-sales` and `o.customer-id` refer to `total_sales` and `o.customer_id`. A single `;` ends a statement, `;;` starts a comment, and `#_` drops the form after it, so `#_(where ...)` switches off one stage of a pipeline. Clojure reads a lone `;` as a comment, so the same `.cljq` file also loads on the host.
 
@@ -113,19 +138,22 @@ Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Cl
 | `src/duckdb_lisp/normalize.clj` | Filter fusion, predicate pushdown through projections, aggregates and joins, and projection merging. |
 | `src/duckdb_lisp/emit.clj` | The guide's naive emitter (one SELECT per node) and a flattening emitter. |
 | `src/duckdb_lisp/core.clj` | `q`, `defquery`, `defstage`, `sql` and module loading. |
+| `src/duckdb_lisp/macro.clj` | `defmacro` expansion. |
 | `src/duckdb_lisp/db.clj` | JDBC execution, `explain`, and loading the native extension. |
-| `extension/clj_query/src/clj_tokenizer.cpp` | Tokenizer for brackets, strings, numbers and symbols such as `order-by` and `->`. |
+| `extension/clj_query/src/clj_tokenizer.cpp` | Tokenizer: reads each Clojure statement through the reader, expands macros and emits tokens; hands SQL statements to DuckDB's tokenizer. |
+| `extension/clj_query/src/clj_reader.cpp` | Reads forms (brackets, strings, numbers and symbols such as `order-by` and `->`) and expands `defmacro` templates. |
 | `extension/clj_query/src/clj_query_extension.cpp` | Registers the dialect: the grammar rules, a terminal matcher and the transform hook. |
 | `extension/clj_query/src/clj_transformer.cpp` | Turns the parse tree into DuckDB AST nodes. Each stage is a module that supplies its own grammar rules and transform. |
 | `examples/` | Fixture tables and the `sales.cljq` module. |
 
 ## Composition
 
-Queries compose at three levels.
+Queries compose at four levels.
 
 1. In the database. `def` and `defn` store views and macros in the catalog. A user-defined stage is a table macro whose first parameter is a relation: `(from rel)` inside the macro compiles to `query_table(rel)`, and threading into the stage binds the upstream pipeline as a CTE and passes the CTE's name. These parts work from SQL, from the host, and from any later `clojure`-dialect statement.
 2. On the host. `defstage` and `defquery` define Clojure functions that build the AST. They resolve through ordinary namespaces and aliases, for example `(-> (from orders) (sales/active) (sales/region-totals))` in test/duckdb_lisp/core_test.clj, and a query value can be read with `(from base)`.
-3. In the grammar. Every built-in stage (`where`, `select`, `join`, ...) is registered as a `CljStageModule` with its own PEG rules, and the dialect adds each one as an alternative of `CljStage`. A new stage needs only one more registration, with no change to the core grammar or transformer.
+3. As syntax. `defmacro` rewrites forms before they are read, so a macro can take column names, stages or whole pipelines, which a DuckDB macro cannot. Used as a stage, the stages before it become its first argument, as with Clojure's `->`. Natively, the tokenizer reads each statement into a form tree, expands it and then emits tokens; the macros belong to the database instance. On the host, `core/macros` holds them.
+4. In the grammar. Every built-in stage (`where`, `select`, `join`, ...) is registered as a `CljStageModule` with its own PEG rules, and the dialect adds each one as an alternative of `CljStage`. A new stage needs only one more registration, with no change to the core grammar or transformer.
 
 ## Findings
 
@@ -137,8 +165,11 @@ Queries compose at three levels.
 
 ## Limits
 
-- No window functions, `UNION`, `CAST` or DML yet.
+- No `UNION`, `CAST` or DML yet. Window frames other than DuckDB's default cannot be written yet.
 - The DuckDB shell skips a line that starts with `#` at the start of a statement before the parser sees it, so a statement that opens with `#_` must be indented there. `duckdb -c`, JDBC and the Python client are not affected, and neither is `#_` inside a form.
+- A field read from JSON is still JSON (`"pro"` with quotes), so it does not compare with a plain string. Convert with `from-json` first. Positions in JSON arrays count from 0 in DuckDB, so an integer key on raw JSON is one off; `from-json` turns JSON arrays into lists, where integer keys count correctly.
+- On the host, maps with more than 8 keys do not keep their order, so struct literals with more fields can get a different field order there than in the native dialect.
+- Natively, macros live in the database instance's memory, not in the database file, so a module that defines them has to be loaded again after a restart. A macro is recorded when its form is read, so the DuckDB shell can record a complete `defmacro` while highlighting it, before Enter. Macros are not hygienic: a template's symbols are used as written.
 - A SQL statement that starts with `(`, such as `(SELECT 1) UNION (SELECT 2)`, is read as a Clojure form while the dialect is active.
 - When a built-in stage is malformed, for example `(where)`, the error names the stage rather than the exact missing argument.
 - Autocomplete in the shell does not suggest dialect forms, because the terminal matcher reports no suggestions.
@@ -179,6 +210,69 @@ A vector of row vectors is a source of its own, like SQL's `VALUES`. Here a smal
 (-> (from [[10 "gold"] [12 "silver"]] :as t [order-id tier])
     (join (from orders :as o) (= t.order-id o.id))
     (select o.id tier o.amount));
+```
+
+### JSON
+
+`from-json` describes the shape of a JSON document as EDN and gives back a typed struct. Keyword accessors then read typed fields:
+
+```clojure
+(def events
+  (from [[1 (json-object "type" "signup" "user" (json-object "email" "ada@x.io" "plan" "pro"))]
+         [2 (json-object "type" "upgrade" "user" (json-object "email" "bob@x.io" "plan" "team"))]]
+        :as e [id payload]));
+
+(-> (from events)
+    (select id [event (from-json payload {:type :string :user {:email :string :plan :string}})])
+    (where (#{"pro" "team"} (-> event :user :plan)))
+    (select id [kind (:type event) email (get-in event [:user :email])]));
+```
+
+### Functions over lists
+
+```clojure
+(def teams
+  (from [[1 [{:name "Ada" :role "admin"} {:name "Bob" :role "dev"} {:name "Cy" :role "admin"}] [3 4 5]]]
+        :as t [id members amounts]));
+
+(-> (from teams)
+    (select id [admins (->> members (filter #(= (:role %) "admin")) (map :name))
+                devs   (->> members (remove #(= (:role %) "admin")) (map :name))
+                total  (reduce + amounts)
+                squares (reduce (fn [acc x] (+ acc (* x x))) 0 amounts)]));
+```
+
+### Window functions
+
+`window` partitions and sorts once for all its functions. The known window and aggregate functions inside an expression get the window too, so `(- amount (lag amount))` is the change from the previous row. With an order, aggregates such as `sum` are running totals; with an empty order `[]` they cover the whole partition.
+
+```clojure
+;; the two largest orders per region, with a running total and the change from the previous order
+(-> (from orders :as o)
+    (join (from customers :as c) (= o.customer-id c.id))
+    (window [region] [(desc amount)]
+            [rank (rank) running (sum amount) delta (- amount (lag amount))])
+    (where (<= rank 2))
+    (select region id amount rank running delta));
+```
+
+### Syntax macros
+
+A DuckDB macro receives values and relations. A syntax macro receives the forms themselves, so a column name or an ordering can be a parameter:
+
+```clojure
+(defmacro top-n [rel col n]
+  (-> (from rel) (order-by (desc col)) (limit n)));
+
+(defmacro latest-per [rel key ts]
+  (-> (from rel)
+      (window [key] [(desc ts)] [rn (row-number)])
+      (where (= rn 1))));
+
+(defmacro between? [x lo hi] (and (>= x lo) (<= x hi)));
+
+(-> (from orders) (where (between? amount 50 500)) (top-n amount 2));
+(-> (from orders) (latest-per customer-id amount) (select customer-id id amount));
 ```
 
 ### Comparing rows with a total

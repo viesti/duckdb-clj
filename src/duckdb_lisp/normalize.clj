@@ -41,7 +41,7 @@
     (:scan :table-fn :values) (cond-> #{} (:alias node) (conj (:alias node))
                         (and (nil? (:alias node)) (keyword? (:table node))) (conj (:table node)))
     :rename #{(:alias node)}
-    (:filter :order :limit :distinct) (aliases (:source node))
+    (:filter :order :limit :distinct :window) (aliases (:source node))
     :join (set/union (aliases (:left node)) (aliases (:right node)))
     #{}))
 

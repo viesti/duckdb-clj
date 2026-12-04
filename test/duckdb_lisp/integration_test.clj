@@ -53,7 +53,36 @@
         #_(where (= region \"eu\"))
         (where (and (#{\"eu\" \"us\"} region) (not-in id #{2})))
         #_ #_ (limit 1) (select region)
-        (select id name))"])
+        (select id name))"
+   "(-> (from [[1 {:name \"Ada\" :tags [\"admin\" \"ops\"] :address {:city \"Oulu\"}}]] :as u [id profile])
+        (select id [name (:name profile) city (get-in profile [:address :city])
+                    first-tag (get-in profile [:tags 0]) city2 (-> profile :address :city)]))"
+   "(-> (from [[1 (zipmap [\"plan\"] [\"pro\"])] [2 (zipmap [\"seats\"] [\"3\"])]] :as u [id settings])
+        (select id [plan (get settings \"plan\" \"free\")]))"
+   "(-> (from [[1 (json-object \"plan\" \"pro\" \"seats\" 5 \"owner\" (json-object \"email\" \"a@x.io\"))]] :as t [id doc])
+        (select id [acct (from-json doc {:plan :string :seats :int :owner {:email :string}})
+                    email (get-in doc [\"owner\" \"email\"])])
+        (select [plan (:plan acct) seats (+ (:seats acct) 1) owner (-> acct :owner :email)]))"
+   "(-> (from (range 3))
+        (select [n (len [range (+ range 1) 7]) k (:a-b {:a-b range \"c d\" [1 2]}) second (get [10 20 30] 1)
+                 th (-> range (* 2) (+ 1)) tl (->> 2 (- 10))]))"
+   "(-> (from [[1 [{:name \"Ada\" :role \"admin\"} {:name \"Bob\" :role \"dev\"} {:name \"Cy\" :role \"admin\"}] [3 4 5]]]
+           :as t [id members amounts])
+        (select id [admins (len (filter #(= (:role %) \"admin\") members))
+                    names (array-to-string (->> members (map :name) (map upper)) \",\")
+                    devs (array-to-string (->> members (remove #(= (:role %) \"admin\")) (map :name)) \",\")
+                    total (reduce + amounts) total10 (reduce + 10 amounts)
+                    squares (reduce (fn [acc x] (+ acc (* x x))) 0 amounts)
+                    odd (len (filter #(= 1 (mod % 2)) amounts))]))"
+   "(-> (from orders :as o)
+        (join (from customers :as c) (= o.customer-id c.id))
+        (window [region] [(desc amount)]
+                [rank (rank) running (sum amount) prev (lag amount) delta (- amount (lag amount)) n (count)])
+        (where (<= rank 2))
+        (select region id amount rank running prev delta n))"
+   "(-> (from orders) (where (= status \"active\"))
+        (window [] [id] [rn (row-number) share (round (/ amount (sum amount)) 2) cnt (count-distinct customer-id)]))"
+   "(-> (from orders) (aggregate [status] [total (sum amount)]) (window [] [(desc total)] [r (rank)]))"])
 
 (defn- host [q] (db/execute! *conn* (c/sql (c/read-query (read-string q)))))
 (defn- host-naive [q] (db/execute! *conn* (c/sql-naive (c/read-query (read-string q)))))
@@ -103,6 +132,22 @@
        (map #(str/join "\n" (remove (fn [l] (str/starts-with? (str/trim l) ";;")) (str/split-lines %))))
        (remove str/blank?)))
 
+(def ^:private macro-defs
+  ["(defmacro between? [x lo hi] (and (>= x lo) (<= x hi)))"
+   "(defmacro latest-per [rel key ts]
+      (-> (from rel) (window [key] [(desc ts)] [rn (row-number)]) (where (= rn 1))))"
+   "(defmacro active [rel] (-> (from rel) (where (= status \"active\"))))"])
+
+(deftest macros-expand-on-both-sides
+  (doseq [d macro-defs] (c/define-macro! (read-string d)))
+  (doseq [q ["(-> (from orders) (where (between? amount 50 500)) (select id amount))"
+             "(-> (from orders) active (latest-per customer-id amount) (select customer-id id amount))"
+             "(-> (from orders) (active) (aggregate [] [n (count)]))"]]
+    (testing q
+      (is (seq (host q)))
+      (when native?
+        (is (= (rows (host q)) (rows (native (str (str/join ";\n" macro-defs) ";\n" q)))))))))
+
 (deftest modules-load-on-both-sides
   (let [query "(-> (from active-orders) (big-spenders 900) (select id [gross (with-vat amount)]) (order-by id))"]
     (db/load-module! *conn* "examples/sales.cljq")
@@ -116,7 +161,10 @@
         (doseq [stmt (module-statements (slurp "examples/sales.cljq"))]
           (db/execute-native! *conn* stmt))
         (is (= host-rows (native query)))
-        (is (= region-rows (native "(from (orders-by-region 100))")))))))
+        (is (= region-rows (native "(from (orders-by-region 100))")))
+        (let [top "(-> (from active-orders) (top-n amount 2) (select id amount))"]
+          (is (= [15 13] (map :id (host top))))
+          (is (= (host top) (native top))))))))
 
 (deftest sql-runs-inside-the-dialect
   (when native?

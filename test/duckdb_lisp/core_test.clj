@@ -1,5 +1,6 @@
 (ns duckdb-lisp.core-test
   (:require [clojure.test :refer [deftest is testing]]
+            [duckdb-lisp.macro :as macro]
             [duckdb-lisp.ast :as ast]
             [duckdb-lisp.core :as c :refer [defquery q]]
             [duckdb-lisp.emit :as emit]
@@ -81,6 +82,48 @@
          (c/sql (q (-> (from t) #_(select a) (where (in region ["eu"])))))))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one value"
                         (c/read-query '(-> (from t) (where (#{1} a b)))))))
+
+(deftest reads-nested-data-and-accessors
+  (is (= (str "SELECT [1, 2] AS \"l\", {'a_b': 1, 'c d': 'x'} AS \"s\", ((\"p\")['address'])['city'] AS \"city\", "
+              "(\"p\")[1] AS \"first\", coalesce((\"m\")['k'], 0) AS \"k\", ((2 * 3) + 1) AS \"n\" FROM \"t\"")
+         (c/sql (q (-> (from t) (select [l [1 2] s {:a-b 1 "c d" "x"} city (-> p :address :city)
+                                          first (get p 0) k (get m "k" 0) n (-> 2 (* 3) (+ 1))]))))))
+  (is (= "SELECT from_json(\"doc\", '{\"id\":\"INTEGER\",\"tags\":[\"VARCHAR\"]}') FROM \"t\""
+         (c/sql (q (-> (from t) (select (from-json doc {:id :int :tags [:string]})))))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"only allowed as a membership test"
+                        (c/read-query '(-> (from t) (select [s #{1}])))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one field of one value"
+                        (c/read-query '(-> (from t) (select (:a x y)))))))
+
+(deftest reads-functions-over-lists
+  (is (= (str "SELECT list_transform(\"xs\", (lambda \"__p1\": (\"__p1\" * 2))) AS \"a\", "
+              "list_filter(\"xs\", (lambda \"__p1\": (NOT (\"__p1\")['ok']))) AS \"b\", "
+              "list_reduce(\"xs\", (lambda \"acc\", \"x\": (\"acc\" + \"x\")), 0) AS \"c\" FROM \"t\"")
+         (c/sql (q (-> (from t) (select [a (map #(* % 2) xs) b (remove :ok xs)
+                                          c (reduce (fn [acc x] (+ acc x)) 0 xs)]))))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected a function"
+                        (c/read-query '(-> (from t) (select (map 1 xs)))))))
+
+(deftest reads-window-stages
+  (is (= (str "SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY \"k\" ORDER BY \"ts\" DESC) AS \"rn\", "
+              "(\"v\" - lag(\"v\") OVER (PARTITION BY \"k\" ORDER BY \"ts\" DESC)) AS \"delta\" FROM \"t\") "
+              "WHERE (\"rn\" = 1)")
+         (c/sql (q (-> (from t) (window [k] [(desc ts)] [rn (row-number) delta (- v (lag v))])
+                       (where (= rn 1))))))))
+
+(deftest expands-macros
+  (let [macros (into {} (map macro/definition)
+                     '[(defmacro top-n [rel col n] (-> (from rel) (order-by (desc col)) (limit n)))
+                       (defmacro between? [x lo hi] (and (>= x lo) (<= x hi)))
+                       (defmacro cheap [rel] (-> (from rel) (where (between? price 0 10))))])]
+    (is (= '(-> (-> (from (-> (from t) (where (> a 1)))) (order-by (desc a)) (limit 3)) (select a))
+           (macro/expand macros '(-> (from t) (where (> a 1)) (top-n a 3) (select a)))))
+    (is (= '(-> (from (from t)) (where (and (>= price 0) (<= price 10))))
+           (macro/expand macros '(cheap (from t)))))
+    (is (= '(-> (from (from t)) (where (and (>= price 0) (<= price 10))))
+           (macro/expand macros '(-> (from t) cheap))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"takes 3 arguments, got 2"
+                          (macro/expand macros '(top-n t a))))))
 
 (deftest flattens-stages-into-one-select
   (is (= (str "SELECT \"region\", sum(\"amount\") AS \"total\" FROM \"orders\" AS \"o\" "

@@ -4,111 +4,6 @@
 
 namespace duckdb {
 
-bool CljTokenizer::IsDelimiter(char c) {
-	switch (c) {
-	case '(':
-	case ')':
-	case '[':
-	case ']':
-	case '{':
-	case '}':
-	case '"':
-	case '\'':
-	case ';':
-	case ',':
-		return true;
-	default:
-		return StringUtil::CharacterIsSpace(c);
-	}
-}
-
-//! Returns the position after the string literal that opens at `start`.
-static idx_t SkipString(const string &sql, idx_t start) {
-	auto quote = sql[start];
-	idx_t i = start + 1;
-	while (i < sql.size()) {
-		if (sql[i] == '\\' && quote == '"') {
-			i += 2;
-			continue;
-		}
-		if (sql[i] == quote) {
-			if (quote == '\'' && i + 1 < sql.size() && sql[i + 1] == '\'') {
-				i += 2;
-				continue;
-			}
-			return i + 1;
-		}
-		i++;
-	}
-	throw ParserException::SyntaxError(sql, "unterminated string literal", optional_idx(start));
-}
-
-//! Returns the position after the next form, for `#_`. A `#_` inside it discards one more form, as in Clojure.
-static idx_t SkipForm(const string &sql, idx_t start, idx_t discard_pos) {
-	idx_t i = start;
-	while (i < sql.size()) {
-		if (StringUtil::CharacterIsSpace(sql[i]) || sql[i] == ',') {
-			i++;
-		} else if (sql[i] == ';' && i + 1 < sql.size() && sql[i + 1] == ';') {
-			while (i < sql.size() && sql[i] != '\n') {
-				i++;
-			}
-		} else {
-			break;
-		}
-	}
-	if (i >= sql.size() || sql[i] == ')' || sql[i] == ']' || sql[i] == '}' || sql[i] == ';') {
-		throw ParserException::SyntaxError(sql, "#_ must be followed by a form to discard", optional_idx(discard_pos));
-	}
-	if (sql[i] == '#' && i + 1 < sql.size() && sql[i + 1] == '_') {
-		return SkipForm(sql, SkipForm(sql, i + 2, i), discard_pos);
-	}
-	if (sql[i] == '"' || sql[i] == '\'') {
-		return SkipString(sql, i);
-	}
-	if (sql[i] == '#' && i + 1 < sql.size() && sql[i + 1] == '{') {
-		i++;
-	}
-	if (sql[i] != '(' && sql[i] != '[' && sql[i] != '{') {
-		while (i < sql.size() && !CljTokenizer::IsDelimiter(sql[i])) {
-			i++;
-		}
-		return i;
-	}
-	idx_t depth = 0;
-	while (i < sql.size()) {
-		auto c = sql[i];
-		if (c == '"' || c == '\'') {
-			i = SkipString(sql, i);
-			continue;
-		}
-		if (c == ';' && i + 1 < sql.size() && sql[i + 1] == ';') {
-			while (i < sql.size() && sql[i] != '\n') {
-				i++;
-			}
-			continue;
-		}
-		if (c == '(' || c == '[' || c == '{') {
-			depth++;
-		} else if (c == ')' || c == ']' || c == '}') {
-			if (--depth == 0) {
-				return i + 1;
-			}
-		}
-		i++;
-	}
-	throw ParserException::SyntaxError(sql, "unbalanced brackets in the form after #_", optional_idx(discard_pos));
-}
-
-static bool IsOperatorSymbol(const string &sql, idx_t start, idx_t end) {
-	for (idx_t i = start; i < end; i++) {
-		if (!Tokenizer::CharacterIsOperator(sql[i])) {
-			return false;
-		}
-	}
-	return true;
-}
-
 namespace {
 
 struct SqlStatementEnd {
@@ -169,67 +64,63 @@ idx_t CljTokenizer::TokenizeSql(TokenizerBehavior &behavior, idx_t start) const 
 	return behavior.sql.size();
 }
 
+//! Pushes a token, through the behavior when the text is still at `offset` in the source, or directly when the token
+//! came from a macro expansion.
+static void EmitToken(TokenizerBehavior &behavior, const string &text, idx_t offset, TokenType type) {
+	auto &sql = behavior.sql;
+	if (offset + text.size() <= sql.size() && sql.compare(offset, text.size(), text) == 0) {
+		behavior.PushToken(offset, offset + text.size(), type);
+	} else {
+		behavior.tokens.emplace_back(text, offset, type);
+	}
+}
+
+static void EmitForm(TokenizerBehavior &behavior, const CljForm &form) {
+	static const char *const OPENERS[] = {"", "(", "[", "{", "#{", "#("};
+	static const char *const CLOSERS[] = {"", ")", "]", "}", "}", ")"};
+	if (form.kind == CljForm::Kind::ATOM) {
+		EmitToken(behavior, form.text, form.offset, form.type);
+		return;
+	}
+	auto kind = static_cast<idx_t>(form.kind);
+	EmitToken(behavior, OPENERS[kind], form.offset, TokenType::OPERATOR);
+	for (auto &child : form.children) {
+		EmitForm(behavior, child);
+	}
+	if (form.complete) {
+		EmitToken(behavior, CLOSERS[kind], form.close_offset, TokenType::OPERATOR);
+	}
+}
+
 bool CljTokenizer::TokenizeInput(TokenizerBehavior &behavior) const {
 	auto &sql = behavior.sql;
 	idx_t i = 0;
 	bool statement_start = true;
 	while (i < sql.size()) {
-		char c = sql[i];
-		if (StringUtil::CharacterIsSpace(c) || c == ',') {
-			i++;
+		auto next = SkipCljTrivia(sql, i);
+		if (next != i) {
+			i = next;
 			continue;
 		}
-		if (c == ';') {
-			if (i + 1 < sql.size() && sql[i + 1] == ';') {
-				while (i < sql.size() && sql[i] != '\n') {
-					i++;
-				}
-				continue;
-			}
+		if (sql[i] == ';') {
 			behavior.OnStatementEnd(i);
 			statement_start = true;
 			i++;
 			continue;
 		}
-		if (c == '#' && i + 1 < sql.size() && sql[i + 1] == '_') {
-			i = SkipForm(sql, i + 2, i);
-			continue;
-		}
-		if (statement_start && c != '(') {
+		if (statement_start && sql[i] != '(') {
 			i = TokenizeSql(behavior, i);
 			continue;
 		}
 		statement_start = false;
-		if (c == '#' && i + 1 < sql.size() && sql[i + 1] == '{') {
-			behavior.PushToken(i, i + 2, TokenType::OPERATOR);
-			i += 2;
-			continue;
-		}
-		if (c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}') {
-			behavior.PushToken(i, i + 1, TokenType::OPERATOR);
-			i++;
-			continue;
-		}
-		if (c == '"' || c == '\'') {
-			auto start = i;
-			i = SkipString(sql, start);
-			behavior.PushToken(start, i, TokenType::STRING_LITERAL);
-			continue;
-		}
-		auto start = i;
-		while (i < sql.size() && !IsDelimiter(sql[i])) {
-			i++;
-		}
-		bool numeric = StringUtil::CharacterIsDigit(sql[start]) ||
-		               ((sql[start] == '-' || sql[start] == '+') && start + 1 < i &&
-		                StringUtil::CharacterIsDigit(sql[start + 1]));
-		if (numeric) {
-			behavior.PushToken(start, i, TokenType::NUMBER_LITERAL);
-		} else if (IsOperatorSymbol(sql, start, i)) {
-			behavior.PushToken(start, i, TokenType::OPERATOR);
+		auto form = ReadCljForm(sql, i);
+		if (form.complete && form.Head() == "defmacro") {
+			// recorded while reading, so later statements in the same input can already use the macro
+			macros->Define(form);
 		} else {
-			behavior.PushToken(start, i, TokenType::IDENTIFIER);
+			form = macros->Expand(std::move(form));
 		}
+		EmitForm(behavior, form);
 	}
 	behavior.tokens.emplace_back("", sql.size(), behavior.GetTerminator());
 	return behavior.GetTerminator() == TokenType::END_OF_INPUT_AUTOCOMPLETE;

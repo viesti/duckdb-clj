@@ -69,6 +69,7 @@ static arena_ptr<TransformProcess> StartCljStatement(PEGTransformer &transformer
 static const char *const CORE_RULES[] = {
     "CljDef <- '(' 'def' CljAtom CljRelation ')'",
     "CljDefn <- '(' 'defn' CljAtom CljParams CljBody ')'",
+    "CljDefmacro <- '(' 'defmacro' CljAtom CljParams CljExpr ')'",
     "CljParams <- '[' CljAtom* ']'",
     "CljBody <- CljRelation / CljExpr",
     "CljExplain <- '(' 'explain' CljRelation ')'",
@@ -83,7 +84,9 @@ static const char *const CORE_RULES[] = {
     "CljBinding <- CljAtom CljRelation",
     "CljUserStage <- ('(' CljAtom CljExpr* ')') / CljAtom",
     "CljStage <- CljUserStage",
-    "CljExpr <- CljSetCall / CljCall / CljVec / CljSet / CljAtom",
+    "CljExpr <- CljSetCall / CljCall / CljFnLiteral / CljVec / CljSet / CljMap / CljAtom",
+    "CljFnLiteral <- '#(' CljAtom CljExpr* ')'",
+    "CljMap <- '{' CljExpr* '}'",
     "CljSet <- '#{' CljExpr* '}'",
     "CljSetCall <- '(' CljSet CljExpr ')'",
     "CljCall <- '(' CljAtom CljExpr* ')'",
@@ -117,13 +120,17 @@ public:
 			}
 			grammar.PrependChoice("CljStage", module.rule_name);
 		}
-		grammar.AddRule("CljStatement <- CljDef / CljDefn / CljExplain / CljRelation", StartCljStatement);
+		grammar.AddRule("CljStatement <- CljDef / CljDefn / CljDefmacro / CljExplain / CljRelation", StartCljStatement);
 		grammar.PrependChoice("Statement", "CljStatement");
 	}
 
 	unique_ptr<Tokenizer> CreateTokenizer(CreateTokenizerInput &input) override {
-		return make_uniq<CljTokenizer>(input.keyword_helper);
+		return make_uniq<CljTokenizer>(input.keyword_helper, macros);
 	}
+
+private:
+	//! Lives as long as the database's config, so every connection sees the same macros.
+	shared_ptr<CljMacros> macros = make_shared_ptr<CljMacros>();
 };
 
 static void LoadInternal(ExtensionLoader &loader) {
