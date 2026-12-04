@@ -1,5 +1,7 @@
 # **Architecture Guide & Development Roadmap: Clojure Query Language for DuckDB**
 
+> Status: implemented, with later additions described in the README. Originally named "DuckDB Clojure Query Language - Architecture Guide & Roadmap.md".
+
 # **Executive Summary**
 
 This document outlines the design and implementation roadmap for bringing a Clojure/Lisp-style query dialect to DuckDB. It explores both host-level compilation (S-expressions compiling to relational algebra and optimized SQL) and a native DuckDB extension utilizing DuckDB's pluggable parser architecture (PEG parser).

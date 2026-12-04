@@ -106,7 +106,8 @@ jobs:
 
       - name: Index page
         run: |
-          url="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          # the custom domain keeps install commands working if the site moves away from GitHub Pages
+          url="https://kimmo.tiuhti.net/duckdb-clj"
           (cd site && find . -name '*.gz' | sort | sed 's|^\./\(.*\)|    <li><a href="\1">\1</a></li>|') > builds.html
           sed -e '/<!-- BUILDS -->/{r builds.html' -e 'd;}' -e "s|__URL__|$url|g" -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
             pages/index.html > site/index.html

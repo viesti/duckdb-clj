@@ -1,6 +1,6 @@
 # duckdb-clj: a Clojure-style query language for DuckDB
 
-An experiment that follows the plan in the architecture guide (DuckDB Clojure Query Language - Architecture Guide & Roadmap.md). One S-expression query language has two implementations:
+An experiment that follows the plan in the architecture guide ([docs/01-architecture-guide.md](docs/01-architecture-guide.md)). One S-expression query language has two implementations:
 
 - A Clojure host compiler (phases 1 and 2) reads query forms into relational-algebra maps, normalizes them and emits SQL that runs over JDBC.
 - A native DuckDB extension, `clj_query` (phase 3), registers a `clojure` dialect with DuckDB 2.0's runtime-extensible PEG parser. Inside DuckDB the same text is parsed straight into `SelectNode` and `ParsedExpression` trees, with no SQL text in between.
@@ -34,14 +34,14 @@ The tests run every query through both implementations and compare the results.
 
 ## Installing the extension
 
-CI builds the extension for linux_amd64, linux_arm64 and osx_arm64 and publishes the builds as a DuckDB extension repository at https://viesti.github.io/duckdb-clj. That page also has a walkthrough and snippets for Python and next.jdbc. The builds load into DuckDB v2.0.1 only. The extension is not signed, so start DuckDB with unsigned extensions allowed:
+CI builds the extension for linux_amd64, linux_arm64 and osx_arm64 and publishes the builds as a DuckDB extension repository at https://kimmo.tiuhti.net/duckdb-clj. That page also has a walkthrough and snippets for Python and next.jdbc. The builds load into DuckDB v2.0.1 only. The extension is not signed, so start DuckDB with unsigned extensions allowed:
 
 ```bash
 duckdb -unsigned
 ```
 
 ```sql
-INSTALL clj_query FROM 'https://viesti.github.io/duckdb-clj';
+INSTALL clj_query FROM 'https://kimmo.tiuhti.net/duckdb-clj';
 LOAD clj_query;
 SET current_dialect = 'clojure';
 (-> (from (range 5) :as r [n]) (where (> n 2)));
@@ -62,7 +62,7 @@ SQL still works while the dialect is active. Any statement that does not start w
 SELECT region, count(*) AS n FROM orders GROUP BY region;
 ```
 
-`INSTALL` keeps an extension that is already installed. After a new build is published, run `FORCE INSTALL clj_query FROM 'https://viesti.github.io/duckdb-clj';` to replace it. `SELECT installed_from FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows where the installed copy came from.
+`INSTALL` keeps an extension that is already installed. After a new build is published, run `FORCE INSTALL clj_query FROM 'https://kimmo.tiuhti.net/duckdb-clj';` to replace it. `SELECT installed_from FROM duckdb_extensions() WHERE extension_name = 'clj_query'` shows where the installed copy came from.
 
 Each workflow run also keeps the builds as artifacts named `clj_query-<platform>`.
 
@@ -145,6 +145,7 @@ Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Cl
 | `extension/clj_query/src/clj_query_extension.cpp` | Registers the dialect: the grammar rules, a terminal matcher and the transform hook. |
 | `extension/clj_query/src/clj_transformer.cpp` | Turns the parse tree into DuckDB AST nodes. Each stage is a module that supplies its own grammar rules and transform. |
 | `examples/` | Fixture tables and the `sales.cljq` module. |
+| `docs/` | Long-form specifications, numbered in the order they were written. |
 
 ## Composition
 
