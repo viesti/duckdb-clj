@@ -74,6 +74,14 @@
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"vector of row vectors"
                         (c/read-query '(from [1 2])))))
 
+(deftest reads-sets-as-membership-tests
+  (is (= "SELECT * FROM \"t\" WHERE (\"region\" IN ('eu', 'us'))"
+         (c/sql (q (-> (from t) (where (#{"us" "eu"} region)))))))
+  (is (= (c/sql (q (-> (from t) (where (in region #{"eu"})))))
+         (c/sql (q (-> (from t) #_(select a) (where (in region ["eu"])))))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one value"
+                        (c/read-query '(-> (from t) (where (#{1} a b)))))))
+
 (deftest flattens-stages-into-one-select
   (is (= (str "SELECT \"region\", sum(\"amount\") AS \"total\" FROM \"orders\" AS \"o\" "
               "WHERE (\"status\" = 'active') GROUP BY \"region\" ORDER BY \"total\" DESC LIMIT 3")

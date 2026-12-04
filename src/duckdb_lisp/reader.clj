@@ -31,6 +31,12 @@
     (or (symbol? form) (keyword? form)) (column form)
     (or (string? form) (number? form) (boolean? form) (nil? form)) form
     (vector? form) (into [:tuple] (map read-expr form))
+    ;; sets are unordered; sorting keeps the emitted IN list stable
+    (set? form) (into [:tuple] (map read-expr (sort-by pr-str form)))
+    (and (seq? form) (set? (first form)))
+    (do (when-not (= 2 (count form))
+          (throw (ex-info "A set tests membership of one value: (#{...} x)" {:form form})))
+        [:in (read-expr (second form)) (read-expr (first form))])
     (seq? form) (let [[op & args] form]
                   (into [(keyword (str op))] (map read-expr args)))
     :else (throw (ex-info (str "Cannot read expression: " (pr-str form)) {:form form}))))

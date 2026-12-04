@@ -102,7 +102,7 @@ RESET current_dialect;
 | `(defn name [params] rel-or-expr)` | Creates a table macro or a scalar macro. |
 | `(explain rel)` | Shows DuckDB's plan. |
 
-Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Clojure's. The language also has `and`, `or`, `not`, `nil?`, `some?`, `(in x [...])`, arithmetic, `like`, `ilike`, `if`, `cond` (with `:else`), `str`, `(count)` and `count-distinct`. Any other head becomes a DuckDB function call. Names are kebab-case: `total-sales`, `:total-sales` and `o.customer-id` refer to `total_sales` and `o.customer_id`. A single `;` ends a statement and `;;` starts a comment. Clojure reads a lone `;` as a comment, so the same `.cljq` file also loads on the host.
+Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Clojure's. The language also has `and`, `or`, `not`, `nil?`, `some?`, `(in x [...])` (a set `#{...}` works too, and `(#{"eu" "us"} region)` tests membership as in Clojure), arithmetic, `like`, `ilike`, `if`, `cond` (with `:else`), `str`, `(count)` and `count-distinct`. Any other head becomes a DuckDB function call. Names are kebab-case: `total-sales`, `:total-sales` and `o.customer-id` refer to `total_sales` and `o.customer_id`. A single `;` ends a statement, `;;` starts a comment, and `#_` drops the form after it, so `#_(where ...)` switches off one stage of a pipeline. Clojure reads a lone `;` as a comment, so the same `.cljq` file also loads on the host.
 
 ## Layout
 
@@ -138,6 +138,7 @@ Queries compose at three levels.
 ## Limits
 
 - No window functions, `UNION`, `CAST` or DML yet.
+- The DuckDB shell skips a line that starts with `#` at the start of a statement before the parser sees it, so a statement that opens with `#_` must be indented there. `duckdb -c`, JDBC and the Python client are not affected, and neither is `#_` inside a form.
 - A SQL statement that starts with `(`, such as `(SELECT 1) UNION (SELECT 2)`, is read as a Clojure form while the dialect is active.
 - When a built-in stage is malformed, for example `(where)`, the error names the stage rather than the exact missing argument.
 - Autocomplete in the shell does not suggest dialect forms, because the terminal matcher reports no suggestions.
