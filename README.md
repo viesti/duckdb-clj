@@ -2,12 +2,7 @@
 
 [DuckDB](https://duckdb.org/) version 2.0 uses a [PEG](https://en.wikipedia.org/wiki/Parsing_expression_grammar) parser for SQL, and DuckDB allows extending the parser with a custom extension, so one could have a dialect for querying with quite different syntax, but still use DuckDB's functionality. Hearing PEG reminded me of the use of PEG in [Cursive, the Clojure plugin for IntelliJ](https://cursive-ide.com/), which Colin Fleming describes in his [Clojure Conj 2015 talk](https://www.youtube.com/watch?v=kt4haSH2xcs&t=1048s). So, this provided me the rationale to try if we could have a Lispy way to ask things from a duckling 🦆
 
-An experiment that follows the plan in the architecture guide ([docs/01-architecture-guide.md](docs/01-architecture-guide.md)). One S-expression query language has two implementations:
-
-- A Clojure host compiler (phases 1 and 2) reads query forms into relational-algebra maps, normalizes them and emits SQL that runs over JDBC.
-- A native DuckDB extension, `clj_query` (phase 3), registers a `clojure` dialect with DuckDB 2.0's runtime-extensible PEG parser. Inside DuckDB the same text is parsed straight into `SelectNode` and `ParsedExpression` trees, with no SQL text in between.
-
-The tests run every query through both implementations and compare the results.
+`clj_query` is a DuckDB extension that adds a `clojure` dialect. DuckDB's own parser reads the S-expression queries into the same query trees it builds for SQL, so they run with all of DuckDB's functions and its optimizer.
 
 ```clojure
 (def customers
@@ -75,12 +70,12 @@ Each workflow run also keeps the builds as artifacts named `clj_query-<platform>
 
 ```bash
 make configure build   # clones DuckDB v2.0.1 into vendor/ and builds the shell and the extension (~15 min the first time)
-make test              # Clojure unit tests plus the host/native cross-checks
+make test              # builds DuckDB's test runner and runs the SQL logic tests in test/sql
 make shell             # DuckDB shell with the clojure dialect selected
 make repo              # lays out build/repo as an extension repository for this platform
 ```
 
-The built shell has the extension linked in. The loadable build is at build/release/extension/clj_query/clj_query.duckdb_extension. It loads into any DuckDB v2.0.1 that allows unsigned extensions, including the `org.duckdb/duckdb_jdbc 2.0.1.0` driver (see `duckdb-lisp.db/connect`):
+The built shell has the extension linked in. The loadable build is at build/release/extension/clj_query/clj_query.duckdb_extension. It loads into any DuckDB v2.0.1 that allows unsigned extensions, such as the Python client or the `org.duckdb/duckdb_jdbc 2.0.1.0` driver:
 
 ```sql
 LOAD 'build/release/extension/clj_query/clj_query.duckdb_extension';
@@ -132,40 +127,32 @@ Lists take Clojure's sequence functions. Their function argument is `#(...)` (wi
 
 Keyword keys follow the same kebab-to-snake rule as column names (`:total-sales` reads `total_sales`), and string keys are used as written (`(get doc "user-id")`).
 
-Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Clojure's. The language also has `and`, `or`, `not`, `nil?`, `some?`, `(in x [...])` (a set `#{...}` works too, and `(#{"eu" "us"} region)` tests membership as in Clojure), arithmetic, `like`, `ilike`, `if`, `cond` (with `:else`), `str`, `(count)` and `count-distinct`. Any other head becomes a DuckDB function call. Names are kebab-case: `total-sales`, `:total-sales` and `o.customer-id` refer to `total_sales` and `o.customer_id`. A single `;` ends a statement, `;;` starts a comment, and `#_` drops the form after it, so `#_(where ...)` switches off one stage of a pipeline. Clojure reads a lone `;` as a comment, so the same `.cljq` file also loads on the host.
+Expressions are prefix calls. `=`, `not=`, `<`, `>`, `<=` and `>=` chain like Clojure's. The language also has `and`, `or`, `not`, `nil?`, `some?`, `(in x [...])` (a set `#{...}` works too, and `(#{"eu" "us"} region)` tests membership as in Clojure), arithmetic, `like`, `ilike`, `if`, `cond` (with `:else`), `str`, `(count)` and `count-distinct`. Any other head becomes a DuckDB function call. Names are kebab-case: `total-sales`, `:total-sales` and `o.customer-id` refer to `total_sales` and `o.customer_id`. A single `;` ends a statement, `;;` starts a comment, and `#_` drops the form after it, so `#_(where ...)` switches off one stage of a pipeline.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `src/duckdb_lisp/ast.clj` | AST constructors from the guide (`scan`, `filter-rel`, `project`, ...) and the Malli schema. |
-| `src/duckdb_lisp/reader.clj` | Reads query forms into the AST. |
-| `src/duckdb_lisp/normalize.clj` | Filter fusion, predicate pushdown through projections, aggregates and joins, and projection merging. |
-| `src/duckdb_lisp/emit.clj` | The guide's naive emitter (one SELECT per node) and a flattening emitter. |
-| `src/duckdb_lisp/core.clj` | `q`, `defquery`, `defstage`, `sql` and module loading. |
-| `src/duckdb_lisp/macro.clj` | `defmacro` expansion. |
-| `src/duckdb_lisp/db.clj` | JDBC execution, `explain`, and loading the native extension. |
 | `extension/clj_query/src/clj_tokenizer.cpp` | Tokenizer: reads each Clojure statement through the reader, expands macros and emits tokens; hands SQL statements to DuckDB's tokenizer. |
 | `extension/clj_query/src/clj_reader.cpp` | Reads forms (brackets, strings, numbers and symbols such as `order-by` and `->`) and expands `defmacro` templates. |
 | `extension/clj_query/src/clj_query_extension.cpp` | Registers the dialect: the grammar rules, a terminal matcher and the transform hook. |
 | `extension/clj_query/src/clj_transformer.cpp` | Turns the parse tree into DuckDB AST nodes. Each stage is a module that supplies its own grammar rules and transform. |
-| `examples/` | Fixture tables and the `sales.cljq` module. |
+| `test/sql/` | SQL logic tests: each file runs dialect statements against the extension and lists the expected rows. |
+| `examples/` | Fixture tables and the `sales.cljq` module, which `.read examples/sales.cljq` loads in `make shell`. |
 | `docs/` | Long-form specifications, numbered in the order they were written. |
 
 ## Composition
 
-Queries compose at four levels.
+Queries compose at three levels.
 
-1. In the database. `def` and `defn` store views and macros in the catalog. A user-defined stage is a table macro whose first parameter is a relation: `(from rel)` inside the macro compiles to `query_table(rel)`, and threading into the stage binds the upstream pipeline as a CTE and passes the CTE's name. These parts work from SQL, from the host, and from any later `clojure`-dialect statement.
-2. On the host. `defstage` and `defquery` define Clojure functions that build the AST. They resolve through ordinary namespaces and aliases, for example `(-> (from orders) (sales/active) (sales/region-totals))` in test/duckdb_lisp/core_test.clj, and a query value can be read with `(from base)`.
-3. As syntax. `defmacro` rewrites forms before they are read, so a macro can take column names, stages or whole pipelines, which a DuckDB macro cannot. Used as a stage, the stages before it become its first argument, as with Clojure's `->`. Natively, the tokenizer reads each statement into a form tree, expands it and then emits tokens; the macros belong to the database instance. On the host, `core/macros` holds them.
-4. In the grammar. Every built-in stage (`where`, `select`, `join`, ...) is registered as a `CljStageModule` with its own PEG rules, and the dialect adds each one as an alternative of `CljStage`. A new stage needs only one more registration, with no change to the core grammar or transformer.
+1. In the database. `def` and `defn` store views and macros in the catalog. A user-defined stage is a table macro whose first parameter is a relation: `(from rel)` inside the macro compiles to `query_table(rel)`, and threading into the stage binds the upstream pipeline as a CTE and passes the CTE's name. These parts work from SQL and from any later `clojure`-dialect statement.
+2. As syntax. `defmacro` rewrites forms before they are read, so a macro can take column names, stages or whole pipelines, which a DuckDB macro cannot. Used as a stage, the stages before it become its first argument, as with Clojure's `->`. The tokenizer reads each statement into a form tree, expands it and then emits tokens; the macros belong to the database instance.
+3. In the grammar. Every built-in stage (`where`, `select`, `join`, ...) is registered as a `CljStageModule` with its own PEG rules, and the dialect adds each one as an alternative of `CljStage`. A new stage needs only one more registration, with no change to the core grammar or transformer.
 
 ## Findings
 
 - DuckDB 2.0.1 runs on the PEG parser by default, and `DialectExtension` lets a loadable extension replace the tokenizer, add rules, override terminal matchers and attach transforms. A whole new surface syntax fits in about 1,100 lines of C++. The `clojure` dialect prepends `CljStatement` to `Statement`, so the SQL grammar stays available while the dialect is active. The two languages tokenize differently (Clojure treats commas as whitespace and reads `order-by` as one symbol), so the dialect's tokenizer hands each statement that does not start with `(` to DuckDB's own SQL tokenizer. SQL and Clojure statements can then be mixed in one script.
 - The PEG transformer works on named rule results. One generic walker collects the named `Clj*` children of each rule, which keeps the transform code independent of how the matcher nests choices, options and repeats.
-- The naive and flattened SQL for the same pipeline produce identical physical plans (`normalization-preserves-plans`): DuckDB's optimizer already pushes filters into scans and joins. Host-side normalization therefore mostly improves readability of the emitted SQL. The flattening emitter is still needed for correctness, because nesting one SELECT per node loses the second alias of a join, so a later stage cannot refer to `c.name`.
 - On DuckDB 2.0, passing a bare identifier as a table-function argument is deprecated, so a stage receives its CTE name as a string.
 - `range(5) AS r` renames the single output column of `range` to `r`, so `r.range` does not resolve. Table-function aliases need care.
 
@@ -174,8 +161,7 @@ Queries compose at four levels.
 - No `UNION`, `CAST` or DML yet. Window frames other than DuckDB's default cannot be written yet.
 - The DuckDB shell skips a line that starts with `#` at the start of a statement before the parser sees it, so a statement that opens with `#_` must be indented there. `duckdb -c`, JDBC and the Python client are not affected, and neither is `#_` inside a form.
 - A field read from JSON is still JSON (`"pro"` with quotes), so it does not compare with a plain string. Convert with `from-json` first. Positions in JSON arrays count from 0 in DuckDB, so an integer key on raw JSON is one off; `from-json` turns JSON arrays into lists, where integer keys count correctly.
-- On the host, maps with more than 8 keys do not keep their order, so struct literals with more fields can get a different field order there than in the native dialect.
-- Natively, macros live in the database instance's memory, not in the database file, so a module that defines them has to be loaded again after a restart. A macro is recorded when its form is read, so the DuckDB shell can record a complete `defmacro` while highlighting it, before Enter. Macros are not hygienic: a template's symbols are used as written.
+- Macros live in the database instance's memory, not in the database file, so a module that defines them has to be loaded again after a restart. A macro is recorded when its form is read, so the DuckDB shell can record a complete `defmacro` while highlighting it, before Enter. Macros are not hygienic: a template's symbols are used as written.
 - A SQL statement that starts with `(`, such as `(SELECT 1) UNION (SELECT 2)`, is read as a Clojure form while the dialect is active.
 - When a built-in stage is malformed, for example `(where)`, the error names the stage rather than the exact missing argument.
 - Autocomplete in the shell does not suggest dialect forms, because the terminal matcher reports no suggestions.

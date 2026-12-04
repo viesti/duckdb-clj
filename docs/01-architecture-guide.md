@@ -1,6 +1,6 @@
 # **Architecture Guide & Development Roadmap: Clojure Query Language for DuckDB**
 
-> Status: implemented, with later additions described in the README. Originally named "DuckDB Clojure Query Language - Architecture Guide & Roadmap.md".
+> Status: implemented. The native extension (phase 3) is the project; the Clojure host compiler (phases 1 and 2) was written first and removed once the extension had its own tests. Later additions are described in the README. Originally named "DuckDB Clojure Query Language - Architecture Guide & Roadmap.md".
 
 # **Executive Summary**
 

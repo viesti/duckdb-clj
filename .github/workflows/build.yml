@@ -70,6 +70,9 @@ jobs:
           make extension
           ccache --show-stats
 
+      - name: Test
+        run: make test
+
       - uses: actions/cache/save@v6
         if: always()
         with:
