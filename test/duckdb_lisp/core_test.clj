@@ -103,6 +103,13 @@
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected a function"
                         (c/read-query '(-> (from t) (select (map 1 xs)))))))
 
+(deftest reads-window-stages
+  (is (= (str "SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY \"k\" ORDER BY \"ts\" DESC) AS \"rn\", "
+              "(\"v\" - lag(\"v\") OVER (PARTITION BY \"k\" ORDER BY \"ts\" DESC)) AS \"delta\" FROM \"t\") "
+              "WHERE (\"rn\" = 1)")
+         (c/sql (q (-> (from t) (window [k] [(desc ts)] [rn (row-number) delta (- v (lag v))])
+                       (where (= rn 1))))))))
+
 (deftest flattens-stages-into-one-select
   (is (= (str "SELECT \"region\", sum(\"amount\") AS \"total\" FROM \"orders\" AS \"o\" "
               "WHERE (\"status\" = 'active') GROUP BY \"region\" ORDER BY \"total\" DESC LIMIT 3")

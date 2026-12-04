@@ -23,7 +23,7 @@
      (str " AS " (ident alias)
           (when (seq columns) (str "(" (str/join ", " (map ident columns)) ")"))))))
 
-(declare expr)
+(declare expr window-order)
 
 (defn- infix [op args]
   (str "(" (str/join (str " " op " ") (map expr args)) ")"))
@@ -63,6 +63,11 @@
     :ilike (infix "ILIKE" args)
     (:if :cond) (case-expr op args)
     :list (str "[" (str/join ", " (map expr args)) "]")
+    :over (let [[f [_ & partition] [_ & order]] args]
+            (str (expr f) " OVER ("
+                 (str/join " " (remove nil? [(when (seq partition) (str "PARTITION BY " (str/join ", " (map expr partition))))
+                                              (when (seq order) (str "ORDER BY " (str/join ", " (map window-order order))))]))
+                 ")"))
     :lambda (let [[names body] args]
               (str "(lambda " (str/join ", " (map ident names)) ": " (expr body) ")"))
     :struct (str "{" (str/join ", " (for [[k v] (partition 2 args)] (str (expr k) ": " (expr v)))) "}")
@@ -71,6 +76,11 @@
     :count-distinct (str "count(DISTINCT " (expr (first args)) ")")
     :str (str "concat(" (str/join ", " (map expr args)) ")")
     (str (sql-name op) "(" (str/join ", " (map expr args)) ")")))
+
+(defn- window-order [k]
+  (if (and (vector? k) (#{:asc :desc} (first k)))
+    (str (expr (second k)) " " (str/upper-case (name (first k))))
+    (expr k)))
 
 (defn expr [e]
   (cond
@@ -120,7 +130,7 @@
   [node]
   (case (:op node)
     (:scan :table-fn :values :rename) (:alias node)
-    (:filter :order :limit :distinct) (source-alias (:source node))
+    (:filter :order :limit :distinct :window) (source-alias (:source node))
     nil))
 
 (declare join-clause)
@@ -137,6 +147,9 @@
 
 (defmethod emit-naive :project [{:keys [source items]}]
   (str "SELECT " (str/join ", " (map item items)) (from-sub source)))
+
+(defmethod emit-naive :window [{:keys [source items]}]
+  (str "SELECT *, " (str/join ", " (map item items)) (from-sub source)))
 
 (defmethod emit-naive :aggregate [{:keys [source by aggs]}]
   (str "SELECT " (str/join ", " (concat (map expr by) (map item aggs)))
@@ -228,6 +241,9 @@
                  (-> sel
                      (assoc :select (vec (concat by (map item (:aggs node)))) :group (vec by))
                      (dissoc :alias)))
+    :window (let [sel (build (:source node))
+                  sel (if (plain? sel) sel (wrap sel))]
+              (assoc sel :select (into ["*"] (map item (:items node)))))
     :order (let [sel (build (:source node))
                  sel (if (or (seq (:order sel)) (:limit sel)) (wrap sel) sel)]
              (assoc sel :order (mapv order-key (:keys node))))

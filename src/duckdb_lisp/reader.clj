@@ -185,6 +185,36 @@
     (string? form) (ast/scan form alias)
     :else (ast/scan (column form) alias)))
 
+(def ^:private window-fns
+  #{"row_number" "rank" "dense_rank" "percent_rank" "cume_dist" "ntile" "lag" "lead" "first_value" "last_value"
+    "nth_value" "sum" "avg" "mean" "min" "max" "count" "count_distinct" "median" "mode" "stddev" "variance"
+    "string_agg" "list" "arg_min" "arg_max" "any_value" "first" "last" "bool_and" "bool_or" "product"})
+
+(def ^:private operators
+  #{:= :not= :< :> :<= :>= :and :or :not :nil? :some? :in :not-in :+ :- :* :/ :% :mod :like :ilike :if :cond
+    :tuple :list :struct :get :lambda :coalesce})
+
+(defn- window-fn? [e]
+  (and (vector? e) (contains? window-fns (str/replace (name (first e)) "-" "_"))))
+
+(defn- contains-window-fn? [e]
+  (and (vector? e) (some #(or (window-fn? %) (contains-window-fn? %)) (rest e))))
+
+(defn- windowed
+  "Gives the window to the known window and aggregate functions in `e`. A top-level call to any other
+  function gets the window only when nothing inside it does."
+  [e partition order top?]
+  (cond (and (vector? e) (not (operators (first e)))
+             (or (window-fn? e) (and top? (not (contains-window-fn? e)))))
+        [:over e partition order]
+        (vector? e) (into [(first e)] (map #(windowed % partition order false)) (rest e))
+        :else e))
+
+(defn- read-order-key [k]
+  (if (#{'desc 'asc} (head k))
+    [(read-expr (second k)) (keyword (str (first k)))]
+    (read-expr k)))
+
 (defn- read-stage [source form]
   (let [[op & args] (if (seq? form) form [form])]
     (case op
@@ -193,11 +223,17 @@
       aggregate (let [[by aggs] args]
                   {:op :aggregate :source source :by (mapv read-expr by)
                    :aggs (if aggs (read-bindings aggs) [])})
-      order-by (ast/order-by source (map (fn [k]
-                                           (if (#{'desc 'asc} (head k))
-                                             [(read-expr (second k)) (keyword (str (first k)))]
-                                             (read-expr k)))
-                                         args))
+      order-by (ast/order-by source (map read-order-key args))
+      window (let [[partition order items] args
+                   partition (into [:tuple] (map read-expr partition))
+                   order (into [:tuple] (for [k order
+                                              :let [k (read-order-key k)]]
+                                          (if (and (vector? k) (#{:asc :desc} (second k)) (= 2 (count k)))
+                                            [(second k) (first k)]
+                                            k)))]
+               {:op :window :source source
+                :items (mapv (fn [{e :expr :as it}] (assoc it :expr (windowed e partition order true)))
+                             (read-bindings items))})
       limit (apply ast/limit source (map read-expr args))
       distinct (ast/distinct-rel source)
       (join left-join right-join full-join cross-join)

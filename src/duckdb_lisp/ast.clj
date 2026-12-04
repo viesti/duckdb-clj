@@ -119,6 +119,7 @@
            [:limit [:map [:op [:= :limit]] [:source [:ref ::node]] [:n [:ref ::expr]]
                     [:offset {:optional true} [:ref ::expr]]]]
            [:distinct [:map [:op [:= :distinct]] [:source [:ref ::node]]]]
+           [:window [:map [:op [:= :window]] [:source [:ref ::node]] [:items [:vector [:ref ::item]]]]]
            [:let [:map [:op [:= :let]] [:bindings [:vector [:tuple ::name [:ref ::node]]]]
                   [:body [:ref ::node]]]]
            [:apply [:map [:op [:= :apply]] [:fn ::name] [:source [:ref ::node]]

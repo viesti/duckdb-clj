@@ -94,6 +94,7 @@ RESET current_dialect;
 | `(where p)` | Filters rows. |
 | `(select e... [name e ...])` | Projects. A binding vector, as in `let`, names its expressions in order. |
 | `(aggregate [keys...] [name agg ...])` | Groups by the keys and computes the named aggregates. |
+| `(window [keys...] [order...] [name f ...])` | Adds window functions computed over partitions of `keys` sorted by `order`, keeping every row. A `where` after it filters on the results. |
 | `(order-by e (desc e) (asc e))`, `(limit n [offset])`, `(distinct)` | Sorts, slices and deduplicates. |
 | `(join rel on)`, `left-join`, `right-join`, `full-join`, `(cross-join rel)` | Joins the threaded relation with `rel`. |
 | `(let [name rel ...] body)` | Binds common table expressions. |
@@ -160,7 +161,7 @@ Queries compose at three levels.
 
 ## Limits
 
-- No window functions, `UNION`, `CAST` or DML yet.
+- No `UNION`, `CAST` or DML yet. Window frames other than DuckDB's default cannot be written yet.
 - The DuckDB shell skips a line that starts with `#` at the start of a statement before the parser sees it, so a statement that opens with `#_` must be indented there. `duckdb -c`, JDBC and the Python client are not affected, and neither is `#_` inside a form.
 - A field read from JSON is still JSON (`"pro"` with quotes), so it does not compare with a plain string. Convert with `from-json` first. Positions in JSON arrays count from 0 in DuckDB, so an integer key on raw JSON is one off; `from-json` turns JSON arrays into lists, where integer keys count correctly.
 - On the host, maps with more than 8 keys do not keep their order, so struct literals with more fields can get a different field order there than in the native dialect.
@@ -234,6 +235,20 @@ A vector of row vectors is a source of its own, like SQL's `VALUES`. Here a smal
                 devs   (->> members (remove #(= (:role %) "admin")) (map :name))
                 total  (reduce + amounts)
                 squares (reduce (fn [acc x] (+ acc (* x x))) 0 amounts)]));
+```
+
+### Window functions
+
+`window` partitions and sorts once for all its functions. The known window and aggregate functions inside an expression get the window too, so `(- amount (lag amount))` is the change from the previous row. With an order, aggregates such as `sum` are running totals; with an empty order `[]` they cover the whole partition.
+
+```clojure
+;; the two largest orders per region, with a running total and the change from the previous order
+(-> (from orders :as o)
+    (join (from customers :as c) (= o.customer-id c.id))
+    (window [region] [(desc amount)]
+            [rank (rank) running (sum amount) delta (- amount (lag amount))])
+    (where (<= rank 2))
+    (select region id amount rank running delta));
 ```
 
 ### Comparing rows with a total

@@ -15,6 +15,8 @@
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/result_modifier.hpp"
@@ -1022,24 +1024,94 @@ static void ApplyAggregate(CljTransformer &clj, ParseResult &stage, CljRel &rel)
 	rel.alias.clear();
 }
 
+static OrderByNode TransformOrderItem(CljTransformer &clj, ParseResult &parse_result) {
+	auto &item = CljTransformer::Unwrap(parse_result);
+	if (item.Name() == "CljOrderDesc" || item.Name() == "CljOrderAsc") {
+		auto type = item.Name() == "CljOrderDesc" ? OrderType::DESCENDING : OrderType::ASCENDING;
+		return OrderByNode(type, OrderByNullType::ORDER_DEFAULT,
+		                   clj.TransformExpression(CljTransformer::Args(item)[0].get()));
+	}
+	return OrderByNode(OrderType::ORDER_DEFAULT, OrderByNullType::ORDER_DEFAULT, clj.TransformExpression(item));
+}
+
 static void ApplyOrderBy(CljTransformer &clj, ParseResult &stage, CljRel &rel) {
 	auto modifier = make_uniq<OrderModifier>();
 	for (auto &arg : CljTransformer::Args(stage)) {
-		auto &item = CljTransformer::Unwrap(arg.get());
-		auto type = OrderType::ORDER_DEFAULT;
-		unique_ptr<ParsedExpression> expression;
-		if (item.Name() == "CljOrderDesc" || item.Name() == "CljOrderAsc") {
-			type = item.Name() == "CljOrderDesc" ? OrderType::DESCENDING : OrderType::ASCENDING;
-			expression = clj.TransformExpression(CljTransformer::Args(item)[0].get());
-		} else {
-			expression = clj.TransformExpression(item);
-		}
-		modifier->orders.emplace_back(type, OrderByNullType::ORDER_DEFAULT, std::move(expression));
+		modifier->orders.push_back(TransformOrderItem(clj, arg.get()));
 	}
 	if (!rel.node->modifiers.empty()) {
 		CljTransformer::Wrap(rel);
 	}
 	rel.node->modifiers.push_back(std::move(modifier));
+}
+
+//! Functions that get the stage's window when they appear inside a larger window expression.
+static bool IsWindowedFunction(const string &name) {
+	static const unordered_set<string> NAMES {
+	    "row_number", "rank",   "dense_rank", "percent_rank", "cume_dist", "ntile",   "lag",      "lead",
+	    "first_value", "last_value", "nth_value", "sum",      "avg",       "mean",    "min",      "max",
+	    "count",      "count_star", "median",   "mode",       "stddev",    "variance", "string_agg", "list",
+	    "arg_min",    "arg_max",    "any_value", "first",     "last",      "bool_and", "bool_or",   "product"};
+	return NAMES.count(name) > 0;
+}
+
+static bool ContainsWindowedFunction(const ParsedExpression &expr) {
+	bool found = false;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		if (child.GetExpressionClass() == ExpressionClass::FUNCTION &&
+		    IsWindowedFunction(StringUtil::Lower(child.Cast<FunctionExpression>().GetQualifiedName().Name().GetIdentifierName()))) {
+			found = true;
+		}
+		found = found || ContainsWindowedFunction(child);
+	});
+	return found;
+}
+
+//! Gives the stage's window to the known window and aggregate functions in `expr`. A top-level call to any other
+//! function, such as a user-defined aggregate, gets the window only when nothing inside it does.
+static unique_ptr<ParsedExpression> Windowed(unique_ptr<ParsedExpression> expr, const vector<unique_ptr<ParsedExpression>> &partitions,
+                                             const vector<OrderByNode> &orders, bool top) {
+	if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr->Cast<FunctionExpression>();
+		auto name = StringUtil::Lower(function.GetQualifiedName().Name().GetIdentifierName());
+		if (!function.IsOperator() && (IsWindowedFunction(name) || (top && !ContainsWindowedFunction(*expr)))) {
+			auto window = make_uniq<WindowExpression>(string(), string(), string());
+			window->SetFunctionName(name == "first" || name == "last" ? name + "_value" : name);
+			for (auto &arg : function.GetArgumentsMutable()) {
+				window->GetArgumentsMutable().push_back(std::move(arg));
+			}
+			window->DistinctMutable() = function.Distinct();
+			for (auto &partition : partitions) {
+				window->PartitionsMutable().push_back(partition->Copy());
+			}
+			for (auto &order : orders) {
+				window->OrderByMutable().emplace_back(order.type, order.null_order, order.expression->Copy());
+			}
+			window->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
+			window->WindowEndMutable() = WindowBoundary::CURRENT_ROW_RANGE;
+			window->SetAlias(expr->GetAlias());
+			return std::move(window);
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+		child = Windowed(std::move(child), partitions, orders, false);
+	});
+	return expr;
+}
+
+static void ApplyWindow(CljTransformer &clj, ParseResult &stage, CljRel &rel) {
+	auto args = CljTransformer::Args(stage);
+	auto partitions = clj.TransformVector(args[0].get());
+	vector<OrderByNode> orders;
+	for (auto &item : CljTransformer::Args(args[1].get())) {
+		orders.push_back(TransformOrderItem(clj, item.get()));
+	}
+	if (!CljTransformer::IsPlain(*rel.node)) {
+		CljTransformer::Wrap(rel);
+	}
+	for (auto &item : clj.TransformBindings(args[2].get())) {
+		rel.node->select_list.push_back(Windowed(std::move(item), partitions, orders, true));
+	}
 }
 
 static void ApplyLimit(CljTransformer &clj, ParseResult &stage, CljRel &rel) {
@@ -1098,7 +1170,7 @@ static void ApplyUserStage(CljTransformer &clj, ParseResult &stage, CljRel &rel)
 	auto function_name = CljTransformer::AtomText(args[0].get());
 	static const unordered_set<string> BUILTIN_STAGES {"where",    "select",   "aggregate", "order-by",  "limit",
 	                                                   "distinct", "join",     "left-join", "right-join", "full-join",
-	                                                   "cross-join"};
+	                                                   "cross-join", "window"};
 	if (BUILTIN_STAGES.count(StringUtil::Lower(function_name))) {
 		throw ParserException("Malformed (%s ...) stage", function_name);
 	}
@@ -1131,6 +1203,10 @@ void RegisterCoreStages() {
 	                   "CljOrderItem <- CljOrderDesc / CljOrderAsc / CljExpr",
 	                   "CljOrderDesc <- '(' 'desc' CljExpr ')'", "CljOrderAsc <- '(' 'asc' CljExpr ')'"},
 	                  ApplyOrderBy});
+	RegisterCljStage({"CljWindow",
+	                  {"CljWindow <- '(' 'window' CljVec CljWindowOrder CljBindings ')'",
+	                   "CljWindowOrder <- '[' CljOrderItem* ']'"},
+	                  ApplyWindow});
 	RegisterCljStage({"CljLimit", {"CljLimit <- '(' 'limit' CljExpr CljExpr? ')'"}, ApplyLimit});
 	RegisterCljStage({"CljDistinct", {"CljDistinct <- '(' 'distinct' ')'"}, ApplyDistinct});
 	RegisterCljStage({"CljJoin",

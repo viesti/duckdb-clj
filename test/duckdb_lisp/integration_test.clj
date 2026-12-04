@@ -73,7 +73,16 @@
                     devs (array-to-string (->> members (remove #(= (:role %) \"admin\")) (map :name)) \",\")
                     total (reduce + amounts) total10 (reduce + 10 amounts)
                     squares (reduce (fn [acc x] (+ acc (* x x))) 0 amounts)
-                    odd (len (filter #(= 1 (mod % 2)) amounts))]))"])
+                    odd (len (filter #(= 1 (mod % 2)) amounts))]))"
+   "(-> (from orders :as o)
+        (join (from customers :as c) (= o.customer-id c.id))
+        (window [region] [(desc amount)]
+                [rank (rank) running (sum amount) prev (lag amount) delta (- amount (lag amount)) n (count)])
+        (where (<= rank 2))
+        (select region id amount rank running prev delta n))"
+   "(-> (from orders) (where (= status \"active\"))
+        (window [] [id] [rn (row-number) share (round (/ amount (sum amount)) 2) cnt (count-distinct customer-id)]))"
+   "(-> (from orders) (aggregate [status] [total (sum amount)]) (window [] [(desc total)] [r (rank)]))"])
 
 (defn- host [q] (db/execute! *conn* (c/sql (c/read-query (read-string q)))))
 (defn- host-naive [q] (db/execute! *conn* (c/sql-naive (c/read-query (read-string q)))))
