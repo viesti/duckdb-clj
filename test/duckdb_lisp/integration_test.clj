@@ -132,6 +132,22 @@
        (map #(str/join "\n" (remove (fn [l] (str/starts-with? (str/trim l) ";;")) (str/split-lines %))))
        (remove str/blank?)))
 
+(def ^:private macro-defs
+  ["(defmacro between? [x lo hi] (and (>= x lo) (<= x hi)))"
+   "(defmacro latest-per [rel key ts]
+      (-> (from rel) (window [key] [(desc ts)] [rn (row-number)]) (where (= rn 1))))"
+   "(defmacro active [rel] (-> (from rel) (where (= status \"active\"))))"])
+
+(deftest macros-expand-on-both-sides
+  (doseq [d macro-defs] (c/define-macro! (read-string d)))
+  (doseq [q ["(-> (from orders) (where (between? amount 50 500)) (select id amount))"
+             "(-> (from orders) active (latest-per customer-id amount) (select customer-id id amount))"
+             "(-> (from orders) (active) (aggregate [] [n (count)]))"]]
+    (testing q
+      (is (seq (host q)))
+      (when native?
+        (is (= (rows (host q)) (rows (native (str (str/join ";\n" macro-defs) ";\n" q)))))))))
+
 (deftest modules-load-on-both-sides
   (let [query "(-> (from active-orders) (big-spenders 900) (select id [gross (with-vat amount)]) (order-by id))"]
     (db/load-module! *conn* "examples/sales.cljq")
@@ -145,7 +161,10 @@
         (doseq [stmt (module-statements (slurp "examples/sales.cljq"))]
           (db/execute-native! *conn* stmt))
         (is (= host-rows (native query)))
-        (is (= region-rows (native "(from (orders-by-region 100))")))))))
+        (is (= region-rows (native "(from (orders-by-region 100))")))
+        (let [top "(-> (from active-orders) (top-n amount 2) (select id amount))"]
+          (is (= [15 13] (map :id (host top))))
+          (is (= (host top) (native top))))))))
 
 (deftest sql-runs-inside-the-dialect
   (when native?

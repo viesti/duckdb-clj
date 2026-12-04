@@ -895,6 +895,16 @@ unique_ptr<SQLStatement> CljTransformer::TransformStatement(ParseResult &parse_r
 		result->info = std::move(info);
 		return std::move(result);
 	}
+	if (name == "CljDefmacro") {
+		// the tokenizer has recorded and expanded the macro; the statement reports its name
+		auto rows = make_uniq<ExpressionListRef>();
+		rows->alias = Identifier("defmacro");
+		rows->expected_names.emplace_back("defined_macro");
+		vector<unique_ptr<ParsedExpression>> row;
+		row.push_back(ConstantExpression::String(AtomText(args[0].get())));
+		rows->values.push_back(std::move(row));
+		return ToStatement(SelectStarFrom(std::move(rows)));
+	}
 	if (name == "CljDefn") {
 		vector<string> params;
 		for (auto &param : Args(args[1].get())) {

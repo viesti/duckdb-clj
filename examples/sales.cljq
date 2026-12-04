@@ -14,5 +14,9 @@
       (aggregate [region] [total-sales (sum amount) order-count (count)])
       (order-by (desc total-sales))));
 
+;; A syntax macro: the query is rewritten before DuckDB sees it, so it can take column names
+(defmacro top-n [rel col n]
+  (-> (from rel) (order-by (desc col)) (limit n)));
+
 ;; A scalar function
 (defn with-vat [x] (* x 1.24));

@@ -1,5 +1,6 @@
 (ns duckdb-lisp.core-test
   (:require [clojure.test :refer [deftest is testing]]
+            [duckdb-lisp.macro :as macro]
             [duckdb-lisp.ast :as ast]
             [duckdb-lisp.core :as c :refer [defquery q]]
             [duckdb-lisp.emit :as emit]
@@ -109,6 +110,20 @@
               "WHERE (\"rn\" = 1)")
          (c/sql (q (-> (from t) (window [k] [(desc ts)] [rn (row-number) delta (- v (lag v))])
                        (where (= rn 1))))))))
+
+(deftest expands-macros
+  (let [macros (into {} (map macro/definition)
+                     '[(defmacro top-n [rel col n] (-> (from rel) (order-by (desc col)) (limit n)))
+                       (defmacro between? [x lo hi] (and (>= x lo) (<= x hi)))
+                       (defmacro cheap [rel] (-> (from rel) (where (between? price 0 10))))])]
+    (is (= '(-> (-> (from (-> (from t) (where (> a 1)))) (order-by (desc a)) (limit 3)) (select a))
+           (macro/expand macros '(-> (from t) (where (> a 1)) (top-n a 3) (select a)))))
+    (is (= '(-> (from (from t)) (where (and (>= price 0) (<= price 10))))
+           (macro/expand macros '(cheap (from t)))))
+    (is (= '(-> (from (from t)) (where (and (>= price 0) (<= price 10))))
+           (macro/expand macros '(-> (from t) cheap))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"takes 3 arguments, got 2"
+                          (macro/expand macros '(top-n t a))))))
 
 (deftest flattens-stages-into-one-select
   (is (= (str "SELECT \"region\", sum(\"amount\") AS \"total\" FROM \"orders\" AS \"o\" "

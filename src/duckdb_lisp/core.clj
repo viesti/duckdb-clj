@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [duckdb-lisp.ast :as ast]
             [duckdb-lisp.emit :as emit]
+            [duckdb-lisp.macro :as macro]
             [duckdb-lisp.normalize :as normalize]
             [duckdb-lisp.reader :as reader])
   (:import (java.io PushbackReader)))
@@ -24,13 +25,22 @@
     (when-let [v (and (symbol? sym) (find-ns ns-sym) (ns-resolve (find-ns ns-sym) sym))]
       (when (::stage (meta v)) @v))))
 
+(defonce ^{:doc "Macros defined with `defmacro` forms, by name."} macros (atom {}))
+
+(defn define-macro!
+  "Records the macro of a `(defmacro name [params] body)` form for later queries."
+  [form]
+  (let [[name m] (macro/definition form)]
+    (swap! macros assoc name m)
+    name))
+
 (defn read-query
-  "Reads a relation form into an AST, substituting `env` symbols and resolving stages from `ns-sym`."
+  "Reads a relation form into an AST, expanding macros, substituting `env` symbols and resolving stages from `ns-sym`."
   ([form] (read-query form {} (ns-name *ns*)))
   ([form env ns-sym]
    (binding [reader/*env* env
              reader/*resolve-stage* (stage-resolver ns-sym)]
-     (ast/validate! (reader/read-relation form)))))
+     (ast/validate! (reader/read-relation (macro/expand @macros form))))))
 
 (defmacro q
   "Reads the query form `form` without evaluating it; locals in scope are substituted as parameters."
@@ -78,13 +88,16 @@
                 (if table? (str "TABLE " (sql body)) (emit/expr body)))))
 
 (defn statement-sql
-  "Emits SQL for a top-level form: a query, `(def ...)`, `(defn ...)` or `(explain ...)`."
+  "Emits SQL for a top-level form: a query, `(def ...)`, `(defn ...)` or `(explain ...)`. A `(defmacro ...)` form
+  is recorded for later forms and returns nil."
   [form]
-  (let [{:keys [kind query] :as stmt} (reader/read-statement form)]
-    (case kind
-      :query (sql (ast/validate! query))
-      :explain (str "EXPLAIN " (sql (ast/validate! query)))
-      (create-sql stmt))))
+  (if (and (seq? form) (= 'defmacro (first form)))
+    (do (define-macro! form) nil)
+    (let [{:keys [kind query] :as stmt} (reader/read-statement (macro/expand @macros form))]
+      (case kind
+        :query (sql (ast/validate! query))
+        :explain (str "EXPLAIN " (sql (ast/validate! query)))
+        (create-sql stmt)))))
 
 (defn read-forms
   "Reads every form of a `.cljq` source string; a `;` after a form is a comment to the Clojure reader."
@@ -100,4 +113,4 @@
   [path]
   (let [file (io/file path)
         source (slurp (if (.exists file) file (io/resource path)))]
-    (mapv statement-sql (read-forms source))))
+    (into [] (keep statement-sql) (read-forms source))))
