@@ -20,6 +20,7 @@
   main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1rem 4rem; }
   h1 { font-size: 1.8rem; margin: 0 0 .25rem; }
   h2 { font-size: 1.2rem; margin: 2.25rem 0 .5rem; }
+  h3 { font-size: 1rem; margin: 1.5rem 0 .25rem; }
   p.lead { color: var(--muted); margin-top: 0; }
   a { color: var(--link); }
   code, pre { font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
@@ -52,13 +53,18 @@ SET current_dialect = 'clojure';</code></pre>
 
   <h2>Try it</h2>
   <p>Write a few rows inline and name their columns. <code>def</code> stores the query as a view:</p>
-<pre><code>(def orders
-  (from [[1 "eu" 120] [2 "us" 80] [3 "eu" 300] [4 "apac" 950]] :as o [id region amount]));</code></pre>
+<pre><code>(def customers
+  (from [[1 "Ada" "eu"] [2 "Bob" "us"] [3 "Cy" "apac"]] :as c [id name region]));
+
+(def orders
+  (from [[10 1 120 "active"] [11 1 80 "active"] [12 2 300 "cancelled"]
+         [13 2 950 "active"] [14 3 40 "active"] [15 3 15000 "active"]]
+        :as o [id customer-id amount status]));</code></pre>
   <p>Queries thread a relation through stages:</p>
-<pre><code>(-&gt; (from orders) (where (&gt; amount 100)) (select id region));
+<pre><code>(-&gt; (from orders) (where (&gt; amount 100)) (select id amount));
 
 (-&gt; (from orders)
-    (aggregate [region] [total (sum amount) n (count)])
+    (aggregate [status] [total (sum amount) n (count)])
     (order-by (desc total)));</code></pre>
   <p><code>defn</code> stores a table macro in the database. A macro whose first parameter is a relation can be used as
     a stage, and it also works from plain SQL:</p>
@@ -70,6 +76,93 @@ SET current_dialect = 'clojure';</code></pre>
 RESET current_dialect;
 SELECT * FROM at_least('orders', 200);</code></pre>
   <p>SQL also works without leaving the dialect. A statement that does not start with <code>(</code> is read as SQL.</p>
+
+  <h2>Examples</h2>
+  <p>Each example shows one feature. They read the <code>customers</code> and <code>orders</code> views from above, and
+    they need <code>SET current_dialect = 'clojure';</code> again after a <code>RESET</code>.</p>
+  <h3>Filtering and computing columns</h3>
+  <p>Comparisons chain as in Clojure. A binding vector in <code>select</code> names computed columns:</p>
+<pre><code>(-&gt; (from orders)
+    (where (and (= status "active") (&lt; 50 amount 1000)))
+    (select id [with-vat (* amount 1.24)
+                size     (cond (&gt; amount 500) "large" :else "small")
+                label    (str "order-" id)]));</code></pre>
+  <h3>Membership and patterns</h3>
+  <p>A set called as a function tests membership. <code>in</code>, <code>like</code> and <code>ilike</code> work too:</p>
+<pre><code>(-&gt; (from customers) (where (#{"eu" "us"} region)) (select name));
+(-&gt; (from customers) (where (ilike name "a%")) (select name));</code></pre>
+  <h3>Sorting, slicing and distinct rows</h3>
+  <p><code>limit</code> takes an optional offset:</p>
+<pre><code>(-&gt; (from orders) (order-by (desc amount) id) (limit 3 1) (select id amount));
+(-&gt; (from orders) (select status) (distinct));</code></pre>
+  <h3>Aggregating</h3>
+  <p>With no keys, <code>aggregate</code> produces one row over the whole input:</p>
+<pre><code>(-&gt; (from orders)
+    (aggregate [status] [n (count) customers (count-distinct customer-id) biggest (max amount)]));
+(-&gt; (from orders) (aggregate [] [total (sum amount)]));</code></pre>
+  <h3>Joins</h3>
+  <p><code>join</code>, <code>left-join</code>, <code>right-join</code>, <code>full-join</code> and <code>cross-join</code> keep each side's alias for later stages:</p>
+<pre><code>(-&gt; (from customers :as c)
+    (left-join (from orders :as o) (and (= o.customer-id c.id) (&gt; o.amount 500)))
+    (select c.name [big-order o.id]));</code></pre>
+  <h3>Naming intermediate results with let</h3>
+  <p>Each binding becomes a common table expression:</p>
+<pre><code>(let [eu        (-&gt; (from customers) (where (= region "eu")))
+      eu-orders (-&gt; (from orders :as o) (join (from eu :as e) (= o.customer-id e.id)))]
+  (-&gt; (from eu-orders) (aggregate [name] [total (sum amount)])));</code></pre>
+  <h3>Views, functions and stages</h3>
+  <p><code>def</code> stores a view and <code>defn</code> stores a DuckDB macro. A table macro whose first parameter is a relation can be used as a stage, and SQL can call it as well:</p>
+<pre><code>(defn with-vat [x] (* x 1.24));
+(defn status-is [rel s] (-&gt; (from rel) (where (= status s))));
+
+(-&gt; (from orders) (status-is "cancelled") (select id [gross (with-vat amount)]));
+SELECT id, with_vat(amount) FROM status_is('orders', 'cancelled');</code></pre>
+  <h3>Naming the columns of a source</h3>
+  <p>A column list after <code>:as</code> names the columns of a file or table function, such as a CSV file without a header row:</p>
+<pre><code>(-&gt; (from (generate-series 1 3) :as g [n]) (select n [sq (* n n)]));
+(from "readings.csv" :as r [sensor at celsius]);</code></pre>
+  <h3>Nested data</h3>
+  <p>Vectors build lists and maps build structs. Keywords read fields, <code>get-in</code> follows a path, and <code>get</code> takes a default:</p>
+<pre><code>(-&gt; (from customers)
+    (select name [profile {:region region :tags ["customer" region]}])
+    (select name [region     (:region profile)
+                  second-tag (get-in profile [:tags 1])
+                  tier       (get (zipmap ["Ada"] ["gold"]) name "standard")]));</code></pre>
+  <h3>JSON</h3>
+  <p><code>from-json</code> describes a document's shape as EDN and gives back a typed struct:</p>
+<pre><code>(-&gt; (from [[(json-object "user" (json-object "email" "ada@x.io" "plan" "pro"))]] :as e [payload])
+    (select [user (:user (from-json payload {:user {:email :string :plan :string}}))])
+    (where (#{"pro" "team"} (:plan user)))
+    (select [email (:email user)]));</code></pre>
+  <h3>Functions over lists</h3>
+  <p><code>map</code>, <code>filter</code>, <code>remove</code> and <code>reduce</code> take <code>#(...)</code>, <code>(fn [x] ...)</code>, a keyword or a function name:</p>
+<pre><code>(-&gt; (from [[[{:name "Ada" :role "admin"} {:name "Bob" :role "dev"}] [3 4 5]]] :as t [members amounts])
+    (select [admins (-&gt;&gt; members (filter #(= (:role %) "admin")) (map :name))
+             total  (reduce + amounts)
+             squares (map #(* % %) amounts)]));</code></pre>
+  <h3>Window functions</h3>
+  <p><code>window</code> adds functions over partitions and keeps every row. A later <code>where</code> filters on the results:</p>
+<pre><code>(-&gt; (from orders :as o)
+    (join (from customers :as c) (= o.customer-id c.id))
+    (window [region] [(desc amount)] [rank (rank) running (sum amount) delta (- amount (lag amount))])
+    (where (&lt;= rank 2))
+    (select region id amount rank running delta));</code></pre>
+  <h3>Syntax macros</h3>
+  <p><code>defmacro</code> rewrites forms before they are read, so a column name can be a parameter. Used as a stage, the stages before it become its first argument:</p>
+<pre><code>(defmacro top-n [rel col n]
+  (-&gt; (from rel) (order-by (desc col)) (limit n)));
+
+(-&gt; (from orders) (where (= status "active")) (top-n amount 2));</code></pre>
+  <h3>Switching off a stage</h3>
+  <p><code>#_</code> drops the form after it, and <code>;;</code> starts a comment:</p>
+<pre><code>(-&gt; (from orders)
+    (where (= status "active"))
+    #_(where (&gt; amount 1000))   ;; not applied
+    (aggregate [] [n (count)]));</code></pre>
+  <h3>Query plans</h3>
+  <p><code>explain</code> shows the plan DuckDB chose:</p>
+<pre><code>(explain (-&gt; (from orders) (where (&gt; amount 100))));</code></pre>
+
 
   <h2>From Python</h2>
 <pre><code>import duckdb

@@ -176,7 +176,72 @@ Queries compose at four levels.
 
 ## Examples
 
-These examples use the tables in examples/fixtures.sql and run in `make shell` after `.read examples/fixtures.sql`.
+The examples use the `customers` and `orders` tables from the example at the top, which examples/fixtures.sql also creates. In `make shell`, run `.read examples/fixtures.sql` first.
+
+### Filtering and computing columns
+
+Comparisons chain as in Clojure, so `(< 50 amount 1000)` tests a range. A binding vector in `select` names computed columns:
+
+```clojure
+(-> (from orders)
+    (where (and (= status "active") (< 50 amount 1000)))
+    (select id [with-vat (* amount 1.24)
+                size     (cond (> amount 500) "large" (> amount 100) "medium" :else "small")
+                label    (str "order-" id)]));
+```
+
+### Membership and patterns
+
+A set called as a function tests membership. `in` takes a vector or a set, and `like` and `ilike` match patterns:
+
+```clojure
+(-> (from customers) (where (#{"eu" "us"} region)) (select name region));
+(-> (from customers) (where (in region ["eu" "apac"])) (select name));
+(-> (from customers) (where (ilike name "a%")) (select name));
+```
+
+### Sorting, slicing and distinct rows
+
+`limit` takes an optional offset, so this skips the largest order and returns the next three:
+
+```clojure
+(-> (from orders) (order-by (desc amount) id) (limit 3 1) (select id amount));
+(-> (from orders) (select status) (distinct) (order-by status));
+```
+
+### Aggregating
+
+```clojure
+(-> (from orders)
+    (aggregate [status] [n (count) customers (count-distinct customer-id) biggest (max amount)])
+    (order-by status));
+```
+
+With no keys, `aggregate` produces one row over the whole input: `(-> (from orders) (aggregate [] [total (sum amount)]))`.
+
+### Joins
+
+`join`, `left-join`, `right-join` and `full-join` take a relation and a condition. Each side keeps its alias, so later stages can read `c.name` and `o.id`:
+
+```clojure
+(-> (from customers :as c)
+    (left-join (from orders :as o) (and (= o.customer-id c.id) (> o.amount 500)))
+    (select c.name [big-order o.id])
+    (order-by c.name));
+```
+
+### Comparing rows with a total
+
+An aggregate without keys produces one row, which `cross-join` attaches to every reading:
+
+```clojure
+(let [readings (from "examples/readings.csv" :as r [sensor at celsius])
+      overall  (-> (from readings) (aggregate [] [mean (avg celsius)]))]
+  (-> (from readings)
+      (cross-join (from overall))
+      (where (> celsius mean))
+      (select sensor at celsius)));
+```
 
 ### Naming intermediate results with `let`
 
@@ -189,6 +254,20 @@ Each binding in `let` becomes a common table expression. A later binding and the
   (-> (from eu-orders)
       (aggregate [name] [total (sum amount)])));
 ```
+
+### Views, functions and stages
+
+`def` stores a view. `defn` stores a DuckDB macro: a scalar function when the body is an expression, and a table macro when it is a query. A table macro whose first parameter is a relation can be used as a stage:
+
+```clojure
+(def active-orders (-> (from orders) (where (= status "active"))));
+(defn with-vat [x] (* x 1.24));
+(defn status-is [rel s] (-> (from rel) (where (= status s))));
+
+(-> (from orders) (status-is "cancelled") (select id [gross (with-vat amount)]));
+```
+
+All three live in the database, so SQL can use them too: `SELECT id, with_vat(amount) FROM status_is('orders', 'cancelled');`.
 
 ### Naming the columns of a source
 
@@ -211,6 +290,20 @@ A vector of row vectors is a source of its own, like SQL's `VALUES`. Here a smal
     (join (from orders :as o) (= t.order-id o.id))
     (select o.id tier o.amount));
 ```
+
+### Nested data
+
+Vectors build lists and maps build structs. Keywords read fields, `get-in` follows a path, and `get` takes a default for missing keys:
+
+```clojure
+(-> (from customers)
+    (select name [profile {:region region :tags ["customer" region]}])
+    (select name [region     (:region profile)
+                  second-tag (get-in profile [:tags 1])
+                  tier       (get (zipmap ["Ada"] ["gold"]) name "standard")]));
+```
+
+`->` threads a value through fields and functions inside an expression, so `(-> doc :user :name upper)` reads `upper(doc['user']['name'])`.
 
 ### JSON
 
@@ -275,15 +368,30 @@ A DuckDB macro receives values and relations. A syntax macro receives the forms 
 (-> (from orders) (latest-per customer-id amount) (select customer-id id amount));
 ```
 
-### Comparing rows with a total
+### Switching off a stage
 
-An aggregate without keys produces one row, which `cross-join` attaches to every reading:
+`#_` drops the form after it, so a stage can be switched off without deleting it. `;;` starts a comment:
 
 ```clojure
-(let [readings (from "examples/readings.csv" :as r [sensor at celsius])
-      overall  (-> (from readings) (aggregate [] [mean (avg celsius)]))]
-  (-> (from readings)
-      (cross-join (from overall))
-      (where (> celsius mean))
-      (select sensor at celsius)));
+(-> (from orders)
+    (where (= status "active"))
+    #_(where (> amount 1000))   ;; not applied
+    (aggregate [] [n (count)]));
+```
+
+### Mixing SQL and Clojure
+
+While the dialect is active, a statement that does not start with `(` is read as SQL. A view defined in one language can be read from the other:
+
+```clojure
+(def big-orders (-> (from orders) (where (> amount 500))));
+SELECT id, amount FROM big_orders ORDER BY id;
+```
+
+### Query plans
+
+`explain` shows the plan DuckDB chose. Here the filter has been pushed into the table scan:
+
+```clojure
+(explain (-> (from orders) (where (> amount 100))));
 ```
