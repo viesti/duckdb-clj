@@ -35,7 +35,7 @@ jobs:
             container: ''
             python: python3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install ccache
         run: |
@@ -47,7 +47,7 @@ jobs:
           fi
 
       # Saved under a new key each run; restore-keys picks the newest cache for this platform
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: .ccache
           key: ccache-${{ matrix.platform }}-${{ github.run_id }}
@@ -62,7 +62,7 @@ jobs:
           make extension
           ccache --show-stats
 
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always()
         with:
           path: .ccache
@@ -78,7 +78,7 @@ jobs:
       - name: Lay out repository
         run: make repo PLATFORM=${{ matrix.platform }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: clj_query-${{ matrix.platform }}
           path: build/repo
@@ -96,7 +96,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: clj_query-*
           path: site
@@ -114,9 +114,9 @@ jobs:
           <ul>$(cd site && find . -name '*.gz' | sort | sed 's|^\./\(.*\)|<li><a href="\1">\1</a></li>|')</ul>
           EOF
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
