@@ -4,6 +4,11 @@ on:
   push:
   workflow_dispatch:
 
+# A newer push to the same branch makes the older run's builds pointless
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: ${{ matrix.platform }}
@@ -11,6 +16,8 @@ jobs:
     # Linux builds use DuckDB's own baseline (glibc 2.28) so they load into the official binaries
     container: ${{ matrix.container }}
     timeout-minutes: 150
+    env:
+      CCACHE_MAXSIZE: 2G
     strategy:
       fail-fast: false
       matrix:
@@ -30,11 +37,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install ccache
+        run: |
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install ccache
+          else
+            dnf install -y epel-release && dnf install -y ccache
+          fi
+
+      # Saved under a new key each run; restore-keys picks the newest cache for this platform
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.platform }}-${{ github.run_id }}
+          restore-keys: ccache-${{ matrix.platform }}-
+
       - name: Configure
         run: make configure
 
       - name: Build
-        run: make extension
+        run: |
+          ccache --zero-stats
+          make extension
+          ccache --show-stats
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.platform }}-${{ github.run_id }}
 
       - name: Smoke test
         run: |
