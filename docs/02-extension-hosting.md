@@ -1,6 +1,6 @@
 # DuckDB Extension Repository Hosting Specification (`clj_query`)
 
-> Status: draft. Items 1 and 3 of section 1 are done. Signing (item 2, sections 2B and 2C) is not implemented. Written with Gemini on 2026-12-04 and checked against the DuckDB v2.0.1 source in vendor/duckdb. Originally named "duckdb_extension_hosting_spec.md".
+> Status: implemented with subpath placement. CI signs the builds and publishes the prefix metadata file. Host-root placement, pinned versions and the "Test Unsigned Fallback" step are not used. Written with Gemini on 2026-12-04 and checked against the DuckDB v2.0.1 source in vendor/duckdb. Originally named "duckdb_extension_hosting_spec.md".
 
 ## Context & Goal
 This document specifies the required static file layout, signing setup, and landing page fixes for hosting the `clj_query` DuckDB extension at `https://kimmo.tiuhti.net/duckdb-clj/` (targeting DuckDB `v2.0.1`+).

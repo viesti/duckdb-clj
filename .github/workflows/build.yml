@@ -88,17 +88,12 @@ jobs:
           path: build/repo
           if-no-files-found: error
 
-  pages:
-    # Publishes every platform as one extension repository: INSTALL clj_query FROM '<pages url>'
-    if: github.ref == 'refs/heads/main'
+  repository:
+    # Signs every platform's build into one extension repository; runs on every push so a branch checks the key too
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      REPOSITORY_URL: https://kimmo.tiuhti.net/duckdb-clj
     steps:
       - uses: actions/checkout@v7
 
@@ -108,17 +103,64 @@ jobs:
           path: site
           merge-multiple: true
 
+      - name: Sign
+        env:
+          SIGNING_KEY: ${{ secrets.CLJ_QUERY_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "The CLJ_QUERY_SIGNING_KEY secret is not set" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/signing.pem"
+          .github/scripts/sign_extensions.sh site "$RUNNER_TEMP/signing.pem" "$REPOSITORY_URL"
+          rm "$RUNNER_TEMP/signing.pem"
+
+      - name: Install from the signed repository
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet duckdb==2.0.1
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/signed_install_test.py "$PWD/site"
+
       - name: Index page
         run: |
-          # the custom domain keeps install commands working if the site moves away from GitHub Pages
-          url="https://kimmo.tiuhti.net/duckdb-clj"
+          fingerprint="sha256:$(openssl pkey -pubin -in site/signing-key.pub.pem -outform DER | openssl dgst -sha256 -r | cut -c1-64)"
           (cd site && find . -name '*.gz' | sort | sed 's|^\./\(.*\)|    <li><a href="\1">\1</a></li>|') > builds.html
-          sed -e '/<!-- BUILDS -->/{r builds.html' -e 'd;}' -e "s|__URL__|$url|g" -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
+          sed -e '/<!-- BUILDS -->/{r builds.html' -e 'd;}' -e "s|__URL__|$REPOSITORY_URL|g" \
+            -e "s|__REPO__|$GITHUB_REPOSITORY|g" -e "s|__FINGERPRINT__|$fingerprint|g" \
             pages/index.html > site/index.html
 
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+          include-hidden-files: true
+
+  pages:
+    if: github.ref == 'refs/heads/main'
+    needs: repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # deploy-pages fails when the artifact listing has not caught up with the upload yet
+      - name: Wait for the Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 30); do
+            names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name')
+            if grep -qx github-pages <<< "$names"; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "The github-pages artifact was not listed after 60 seconds" >&2
+          exit 1
 
       - id: deploy
         uses: actions/deploy-pages@v5
